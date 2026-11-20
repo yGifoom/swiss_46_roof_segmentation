@@ -1,0 +1,15 @@
+{
+  "catalog": "catalog.example.json",
+  "task": "segmentation",
+  "input_source": "1946",
+  "mask_sources": ["manual_1946", "automatic_modern"],
+  "allow_cross_year_masks": true,
+  "encoding": "binary",
+  "label_maps": {
+    "manual_1946": {"0": 0, "1": 1},
+    "automatic_modern": {"0": 0, "1": 1, "2": 1}
+  },
+  "size": 256,
+  "shared_transforms": [{"name": "flip"}, {"name": "rotate90"}],
+  "input_transforms": [{"name": "grayscale"}, {"name": "color_jitter", "brightness": 0.1, "contrast": 0.1}]
+}

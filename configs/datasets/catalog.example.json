@@ -1,0 +1,27 @@
+{
+  "scenes": [
+    {
+      "id": "bern_block_001",
+      "split": "train",
+      "group": "bern_block_001",
+      "aligned": true,
+      "images": {
+        "1926": {"path": "/path/to/1926/bern_block_001.tif", "bands": [1]},
+        "1946": {"path": "/path/to/1946/bern_block_001.tif", "bands": [1]},
+        "2026": {"path": "/path/to/modern/bern_block_001.jpg", "bands": [1, 2, 3]}
+      },
+      "masks": {
+        "automatic_modern": {
+          "path": "/path/to/labels/bern_block_001.png",
+          "validity": "/path/to/validity/bern_block_001.png",
+          "reference": "2026"
+        },
+        "manual_1946": {
+          "path": "/path/to/manual_1946/bern_block_001.png",
+          "validity": "/path/to/manual_1946_validity/bern_block_001.png",
+          "reference": "1946"
+        }
+      }
+    }
+  ]
+}

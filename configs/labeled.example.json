@@ -1,0 +1,7 @@
+[
+  {
+    "image": "/path/to/data/orthophoto.tif",
+    "labels": "/path/to/data/roof_polygons.shp",
+    "crs": "EPSG:2056"
+  }
+]

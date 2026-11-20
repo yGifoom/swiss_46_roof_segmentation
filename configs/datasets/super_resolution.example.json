@@ -1,0 +1,9 @@
+{
+  "catalog": "catalog.example.json",
+  "task": "super_resolution",
+  "input_source": "2026",
+  "pairing": "self",
+  "size": 256,
+  "shared_transforms": [{"name": "flip"}, {"name": "rotate90"}],
+  "input_transforms": [{"name": "downscale", "factor": 4}, {"name": "gaussian_noise", "std": 0.01}]
+}

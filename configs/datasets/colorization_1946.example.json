@@ -1,0 +1,11 @@
+{
+  "catalog": "catalog.example.json",
+  "task": "colorization",
+  "input_source": "1946",
+  "target_source": "2026",
+  "pairing": "paired",
+  "size": 256,
+  "shared_transforms": [{"name": "flip"}],
+  "input_transforms": [{"name": "grayscale"}, {"name": "normalize", "mean": [0.5], "std": [0.5]}],
+  "target_transforms": [{"name": "normalize", "mean": [0.5], "std": [0.5]}]
+}

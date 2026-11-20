@@ -1,0 +1,9 @@
+{
+  "catalog": "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl",
+  "task": "super_resolution",
+  "input_source": "modern",
+  "pairing": "self",
+  "size": 256,
+  "shared_transforms": [{"name": "flip"}, {"name": "rotate90"}],
+  "input_transforms": [{"name": "downscale", "factor": 4}, {"name": "gaussian_noise", "std": 0.01}]
+}

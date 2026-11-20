@@ -1,0 +1,248 @@
+"""Composable paired geometry and independent image transformations.
+
+Randomness comes from the caller's torch.Generator, not global worker state.
+Register new transforms in SHARED_TRANSFORMS or IMAGE_TRANSFORMS.
+"""
+from abc import ABC, abstractmethod
+
+import torch
+from torch.nn import functional as F
+
+
+def size_pair(size):
+    size = (size, size) if isinstance(size, int) else tuple(size)
+    if len(size) != 2 or any(type(v) is not int or v <= 0 for v in size):
+        raise ValueError("size must be a positive integer or [height, width]")
+    return size
+
+
+def resize(values, size, mode="bilinear"):
+    size = size_pair(size)
+    if tuple(values.shape[-2:]) == size:
+        return values
+    kwargs = {"align_corners": False, "antialias": True} if mode == "bilinear" else {}
+    return F.interpolate(values[None].float(), size=size, mode=mode, **kwargs)[0].to(values.dtype)
+
+
+def resize_valid(valid, size, mode="bilinear"):
+    # Bilinear/area weights are nonnegative: require all contributing pixels to
+    # be valid, rather than supervising a mixture with nodata-filled image data.
+    return resize(valid.float(), size, mode) >= 1 - 1e-6
+
+
+def uniform(generator, low, high):
+    return low + (high - low) * torch.rand((), generator=generator).item()
+
+
+class SharedTransform(ABC):
+    stochastic = False
+
+    @abstractmethod
+    def __call__(self, sample, generator):
+        """Transform input, target and validity coherently."""
+
+
+class ImageTransform(ABC):
+    stochastic = False
+
+    @abstractmethod
+    def __call__(self, image, valid, generator):
+        """Return transformed CHW image and 1HW validity."""
+
+    def validity(self, valid):
+        """Spatial transforms override this to allow filtering without imagery."""
+        return valid
+
+
+class Flip(SharedTransform):
+    stochastic = True
+
+    def __init__(self, horizontal=0.5, vertical=0.5):
+        if not 0 <= horizontal <= 1 or not 0 <= vertical <= 1:
+            raise ValueError("Flip probabilities must lie in [0,1]")
+        self.horizontal, self.vertical = horizontal, vertical
+
+    def __call__(self, sample, generator):
+        for probability, axis in ((self.horizontal, -1), (self.vertical, -2)):
+            if uniform(generator, 0, 1) < probability:
+                for key in ("input", "target", "valid", "input_valid"):
+                    sample[key] = sample[key].flip(axis)
+        return sample
+
+
+class Rotate90(SharedTransform):
+    stochastic = True
+
+    def __call__(self, sample, generator):
+        if sample["input"].shape[-2] != sample["input"].shape[-1]:
+            raise ValueError("rotate90 requires square samples to preserve batch shapes")
+        turns = int(torch.randint(4, (), generator=generator))
+        for key in ("input", "target", "valid", "input_valid"):
+            sample[key] = torch.rot90(sample[key], turns, (-2, -1))
+        return sample
+
+
+class SharedResize(SharedTransform):
+    def __init__(self, size):
+        self.size = size_pair(size)
+
+    def __call__(self, sample, generator):
+        sample["input"] = resize(sample["input"], self.size)
+        sample["input_valid"] = resize_valid(sample["input_valid"], self.size)
+        target_mode = "nearest" if sample["_segmentation"] else "bilinear"
+        sample["target"] = resize(sample["target"], self.size, target_mode)
+        sample["valid"] = resize_valid(sample["valid"], self.size, target_mode)
+        return sample
+
+
+class RandomCrop(SharedTransform):
+    """Sample a crop containing supervision; use independent crops if unpaired."""
+    stochastic = True
+
+    def __init__(self, size):
+        self.size = size_pair(size)
+
+    def _origin(self, valid, generator):
+        height, width = valid.shape[-2:]
+        h, w = self.size
+        if h > height or w > width:
+            raise ValueError("random_crop is larger than the sample")
+        points = valid[0].nonzero()
+        if not len(points):
+            raise ValueError("Cannot sample a valid crop from an empty validity mask")
+        y, x = points[int(torch.randint(len(points), (), generator=generator))].tolist()
+        top = int(torch.randint(max(0, y - h + 1), min(y, height - h) + 1, (), generator=generator))
+        left = int(torch.randint(max(0, x - w + 1), min(x, width - w) + 1, (), generator=generator))
+        return top, left
+
+    def __call__(self, sample, generator):
+        target_origin = self._origin(sample["valid"], generator)
+        input_origin = target_origin if sample["_paired"] else self._origin(sample["input_valid"], generator)
+        h, w = self.size
+        for keys, (top, left) in ((("input", "input_valid"), input_origin),
+                                  (("target", "valid"), target_origin)):
+            for key in keys:
+                sample[key] = sample[key][..., top:top + h, left:left + w]
+        return sample
+
+
+class Grayscale(ImageTransform):
+    def __init__(self, channels=1):
+        if channels not in {1, 3}:
+            raise ValueError("Grayscale channels must be 1 or 3")
+        self.channels = channels
+
+    def __call__(self, image, valid, generator):
+        if image.shape[0] == 3:
+            weights = image.new_tensor([0.299, 0.587, 0.114])[:, None, None]
+            image = (image * weights).sum(0, keepdim=True)
+        elif image.shape[0] != 1:
+            raise ValueError("grayscale requires one or three input bands")
+        return image.expand(self.channels, -1, -1).clone(), valid
+
+
+class Downscale(ImageTransform):
+    def __init__(self, factor=4, restore_size=False, mode="area"):
+        if type(factor) is not int or factor < 2:
+            raise ValueError("Downscale factor must be an integer >= 2")
+        if mode not in {"area", "bilinear", "nearest"}:
+            raise ValueError("Downscale mode must be area, bilinear or nearest")
+        self.factor, self.restore_size, self.mode = factor, restore_size, mode
+
+    def __call__(self, image, valid, generator):
+        original = image.shape[-2:]
+        if any(v % self.factor for v in original):
+            raise ValueError("Image dimensions must be divisible by downscale factor")
+        small = tuple(v // self.factor for v in original)
+        image, valid = resize(image, small, self.mode), resize_valid(valid, small, self.mode)
+        if self.restore_size:
+            image, valid = resize(image, original), resize_valid(valid, original)
+        return image, valid
+
+    def validity(self, valid):
+        original = valid.shape[-2:]
+        if any(v % self.factor for v in original):
+            raise ValueError("Image dimensions must be divisible by downscale factor")
+        valid = resize_valid(valid, tuple(v // self.factor for v in original), self.mode)
+        return resize_valid(valid, original) if self.restore_size else valid
+
+
+class ImageResize(ImageTransform):
+    def __init__(self, size):
+        self.size = size_pair(size)
+
+    def __call__(self, image, valid, generator):
+        return resize(image, self.size), resize_valid(valid, self.size)
+
+    def validity(self, valid):
+        return resize_valid(valid, self.size)
+
+
+class ColorJitter(ImageTransform):
+    stochastic = True
+
+    def __init__(self, brightness=0, contrast=0, saturation=0):
+        self.magnitudes = (brightness, contrast, saturation)
+        if any(not 0 <= m < float("inf") for m in self.magnitudes):
+            raise ValueError("Jitter magnitudes must be finite and nonnegative")
+
+    def __call__(self, image, valid, generator):
+        if image.min() < 0 or image.max() > 1:
+            raise ValueError("Apply color_jitter before normalize, to values in [0,1]")
+        for operation in torch.randperm(3, generator=generator).tolist():
+            amount = self.magnitudes[operation]
+            factor = uniform(generator, max(0, 1 - amount), 1 + amount)
+            if operation == 0:
+                image = image * factor
+            elif operation == 1:
+                image = (image - image.mean()) * factor + image.mean()
+            elif image.shape[0] == 3:
+                gray, _ = Grayscale()(image, valid, generator)
+                image = (image - gray) * factor + gray
+            image = image.clamp(0, 1)
+        return image, valid
+
+
+class GaussianNoise(ImageTransform):
+    stochastic = True
+
+    def __init__(self, std=0.02):
+        if not 0 <= std < float("inf"):
+            raise ValueError("Noise std must be finite and nonnegative")
+        self.std = std
+
+    def __call__(self, image, valid, generator):
+        return (image + torch.randn(image.shape, generator=generator) * self.std).clamp(0, 1), valid
+
+
+class Normalize(ImageTransform):
+    def __init__(self, mean, std):
+        self.mean = torch.tensor(mean, dtype=torch.float32).reshape(-1, 1, 1)
+        self.std = torch.tensor(std, dtype=torch.float32).reshape(-1, 1, 1)
+        if self.mean.shape != self.std.shape or not torch.isfinite(self.mean).all() or not torch.isfinite(self.std).all() or not (self.std > 0).all():
+            raise ValueError("Normalization needs matching finite mean/std and positive std")
+
+    def __call__(self, image, valid, generator):
+        if self.mean.shape[0] not in {1, image.shape[0]}:
+            raise ValueError("Normalization channels differ from image channels")
+        return (image - self.mean) / self.std, valid
+
+
+SHARED_TRANSFORMS = {"flip": Flip, "rotate90": Rotate90, "resize": SharedResize, "random_crop": RandomCrop}
+IMAGE_TRANSFORMS = {"grayscale": Grayscale, "downscale": Downscale, "resize": ImageResize,
+                    "color_jitter": ColorJitter, "gaussian_noise": GaussianNoise, "normalize": Normalize}
+
+
+def build_transforms(specifications, shared=False, training=True):
+    registry = SHARED_TRANSFORMS if shared else IMAGE_TRANSFORMS
+    transforms = []
+    for specification in specifications:
+        options = dict(specification)
+        name = options.pop("name")
+        if name not in registry:
+            raise ValueError(f"Unknown transform {name!r}; choose from {sorted(registry)}")
+        constructor = registry[name]
+        train_only = options.pop("train_only", constructor.stochastic)
+        if training or not train_only:
+            transforms.append(constructor(**options))
+    return transforms

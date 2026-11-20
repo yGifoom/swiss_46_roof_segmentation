@@ -1,0 +1,19 @@
+{
+  "manifest": "configs/sample.json",
+  "output": "runs/baseline",
+  "seed": 42,
+  "device": "auto",
+  "epochs": 20,
+  "batch_size": 4,
+  "workers": 0,
+  "threshold": 0.5,
+  "loss": {"name": "bce", "kwargs": {}},
+  "data": {
+    "patch_size": 256,
+    "val_fraction": 0.2,
+    "bands": [1],
+    "scale": 255.0
+  },
+  "model": {"name": "unet", "kwargs": {"width": 16}},
+  "optimizer": {"lr": 0.001, "weight_decay": 0.0001}
+}

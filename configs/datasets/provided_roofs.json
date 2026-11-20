@@ -1,0 +1,10 @@
+{
+  "catalog": "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl",
+  "task": "segmentation",
+  "input_source": "modern",
+  "mask_sources": ["automatic"],
+  "size": 256,
+  "encoding": "binary",
+  "label_maps": {"automatic": {"0": 0, "1": 1, "2": 1}},
+  "shared_transforms": [{"name": "flip"}, {"name": "rotate90"}]
+}

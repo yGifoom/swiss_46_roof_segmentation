@@ -1,0 +1,14 @@
+{
+  "catalog": "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl",
+  "task": "colorization",
+  "input_source": "modern",
+  "pairing": "self",
+  "size": 256,
+  "shared_transforms": [{"name": "flip"}, {"name": "rotate90"}],
+  "input_transforms": [
+    {"name": "grayscale"},
+    {"name": "color_jitter", "brightness": 0.1, "contrast": 0.1},
+    {"name": "normalize", "mean": [0.5], "std": [0.5]}
+  ],
+  "target_transforms": [{"name": "normalize", "mean": [0.5], "std": [0.5]}]
+}
