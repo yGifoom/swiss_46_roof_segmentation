@@ -51,8 +51,8 @@ GeoTIFF interface is also retained.
 ### Catalog and source selection
 
 `catalog.example.json` shows how to list registered scenes with `id`, `split`,
-optional spatial `group`, an `images` dictionary keyed by source (e.g. `1926`,
-`1946`, `2026`), and a `masks` dictionary keyed by annotation source/version.
+optional spatial `group`, an `images` dictionary keyed by source (`1946` and
+`2026`, or `modern` for the supplied collection), and a `masks` dictionary keyed by annotation source/version.
 The catalog accepts JSON lists, `{ "scenes": [...] }`, or JSONL. Source names
 are logical aliases: the supplied `modern` imagery actually dates from
 2021/2023/2024/2025. Renaming it does not establish a 2026 acquisition date.
@@ -100,8 +100,18 @@ use nearest-neighbour interpolation.
   images, targets and validity together. Random crops retain supervision;
   unpaired domains crop independently. Rotate90 requires square samples.
 - Image operations: `grayscale` (1 or 3 channels), `downscale`, `resize`,
-  `color_jitter` (brightness/contrast/saturation), `gaussian_noise`, `normalize`.
+  `color_jitter` (brightness/contrast/saturation), `brightness`, `contrast`, `exposure`, `gain`, `gamma`,
+  `gaussian_noise`, `normalize`.
   Mask targets cannot receive image target transforms.
+- `exposure` uses `stops` (EV): +1 doubles intensity, -1 halves it. `gain`
+  applies `image * factor + offset`. Both clip to [0,1]. `gamma` applies
+  `image ** gamma`; values below 1 brighten midtones. These deterministic
+  operations also run during evaluation by default. Apply them before normalization.
+- Separate `brightness` and `contrast` operations take a deterministic `factor`:
+  1 leaves the image unchanged, values below 1 reduce the effect, and values above
+  1 increase it. Brightness multiplies intensity; contrast scales deviations from
+  the mean luminance of valid pixels. Both clip to [0,1] and run before normalization.
+  Color jitter retains its separate random brightness/contrast magnitudes.
 - `downscale` accepts integer `factor` and optional `restore_size=true`, useful
   for degrading a segmentation input while preserving its dimensions. Dimensions
   must divide by the factor. Apply jitter/noise before normalization.
@@ -311,6 +321,36 @@ directly. Its provided binary recipe merges contour/interior; retaining three
 classes requires a multiclass model/loss. Dependency installation does not alter
 the dataset or start training.
 
+### Meaning of the supplied validity masks
+
+The delivered dataset documents its rules in
+`$ROOF_DATA_ROOT/documentation/ROOF_ALIGNMENT_METHOD.md` and
+`$ROOF_DATA_ROOT/documentation/label_generation_config.json`. These are automatic
+weak labels: Sonnendach building geometry is translated to match segmentation
+predictions and screened using agreement, ambiguity, sensitivity, image-edge and
+collision checks. Validity means passing those supervision checks, rather than
+visual image quality or a calibrated confidence probability.
+
+- Missing predictions invalidate the entire crop, even if roofs are clearly visible.
+- Uncertain matches, small roofs, incomplete border context and visibility vetoes
+  retain dated fallback labels but invalidate their possible displacement region:
+  the full envelope of translations within a ±8 m search square.
+- Missing or post-cutoff source geometry dates exclude the building and invalidate
+  its possible extent. Geometry creation/modification dates are not construction
+  dates, and the image cutoff is conservatively January 1 of its nominal year.
+- Source-instance overlaps and unexplained predicted foreground are also ignored;
+  the latter includes a 0.5 m margin. Supported four-pixel contour bands are kept
+  eligible by the delivered configuration (`invalidate_supported_boundaries=false`).
+
+Manifest counts checked on 2026-11-22: 1,810 of 20,000 crops lack predictions;
+1,851 have no valid pixels in total, including 41 with predictions. Overall
+54.496% of delivered pixels are valid for supervision. The viewer's **Invalid
+pixels** preset deliberately favours partially invalid examples, so that preset
+does not represent average dataset coverage. The delivered manifest exposes
+`prediction_available` and `building_action_counts`; the method describes more
+detailed per-building audit files in the source project, which this raster copy
+does not include.
+
 ### Other environments
 
 No virtual environment or dependency installation is required to keep this source
@@ -476,3 +516,165 @@ Tests cover model contracts, gradients, masked metrics, checkpoint serialization
 manifest resolution, spatial splitting, polygon rasterization and CLI training /
 resume on generated rasters. Geospatial integration tests skip if Rasterio is not
 installed. They do not require the real dataset.
+
+## Browser dataset inspector
+
+Start the viewer from this repository using the existing Python environment (no
+additional dependencies or environment are needed):
+
+```bash
+python view_dataset.py --port 8765 \
+  --catalog /rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl
+```
+
+For EPFL, run that command on the server after loading your environment:
+
+```bash
+source ~/.config/roof-segmentation/env.sh
+source "$ROOF_VENV/bin/activate"
+# cd to your repository, then run the viewer command above
+```
+
+Keep it running. In a terminal on your laptop, open the tunnel:
+
+```bash
+ssh -N -L 8765:127.0.0.1:8765 santanto@dhlabsrv1.epfl.ch
+```
+
+Open the full URL printed by the server, including its `#token=...` fragment.
+The server listens on loopback and requires this session token. Stop it with
+Ctrl+C. `--port 0` selects a free server port; use that port on the right-hand
+side of the tunnel. If local port 8765 is busy, choose another local port and
+change the browser URL accordingly.
+
+The listening port is reserved before importing PyTorch or loading catalog
+metadata. An occupied port fails immediately with a short error; `--port 0`
+avoids conflicts by letting the operating system choose a free port. Use the
+tunnel command printed by the viewer. Startup failures, Ctrl+C, SIGTERM, and SSH
+hangups release the reserved socket. The viewer does not stop other listeners.
+
+Without `--catalog`, public map previews still work; the supplied catalog is
+auto-detected through `ROOF_DATA_ROOT` when available. `--offline` disables map
+requests and uses only local assets. No GPU is used.
+
+- Presets cover Lausanne Cathedral and La Palud, Saint-Sulpice pier, and the
+  Ecublens church at Le Motty. Random samples use the catalog when connected.
+  Every click on **Random patch** draws again, excluding the previous scene when
+  multiple scenes exist. Editing transforms keeps the current random draw fixed.
+- Choose **1946** or **2026** as the starting or comparison source. “2026” means
+  the modern collection, not a claim that every image was acquired in 2026.
+  Public images come from swisstopo's [WMS](https://docs.geo.admin.ch/visualize-data/wms.html);
+  both years are requested at the same LV95 footprint and output resolution.
+- **Invalid pixels** selects a real partially valid annotation mask from the
+  catalog, and switches to local imagery. It never fabricates missing labels.
+  Toggle invalid-pixel and roof-class overlays and select the annotation source.
+  Leaving this preset restores the previously selected imagery source.
+  Other views also look up masks covering their exact footprint and source year.
+  Missing roof masks disable the annotation controls and show an explanation;
+  an image being available through WMS does not establish label coverage.
+- Local presets use a catalog crop covering the requested centre. If none exists,
+  explicitly enable **Nearest available catalog crop**; the viewer reports the
+  distance and compares that crop's actual extent. Geographic comparison needs
+  catalog assets with `bounds` and `crs="EPSG:2056"`.
+- Add, reorder, disable, and edit input, shared, and target transformations.
+  **Move up / Move down** buttons sit at the top of each numbered transform card;
+  their order is used for both preview and recipe export.
+  Shared geometry updates the reference and overlays together. Seed, augmentation
+  mode, and epoch control random transforms using the training pipeline's code.
+  Normalization is reversed for display; the tensor range reports raw values.
+- **Pixel grid** draws actual pixel boundaries and selects 4× zoom so they are
+  visible. Scroll inside the panels to inspect individual pixels, or select
+  another zoom level. **Fit** hides the grid. Display zoom does not alter the
+  training recipe or download additional images.
+- **Import recipe**, **Export recipe**, and the JSON editor use the existing
+  `DatasetConfig` format. Exports can be passed to `build_dataset()` or
+  `train.py --dataset-config dataset_recipe.json`. Training task, mask preference,
+  pairing, target source, and catalog are in **Training recipe settings**.
+  The visual comparison source is independent of the exported training target;
+  paired/unpaired target selection is performed by the training dataset.
+
+Only selected images are requested. Public patches use a bounded 32 MiB memory
+cache, so transformation edits reuse downloaded pixels; nothing is cached to
+home or scratch. The catalog is read as metadata, with bounded reads for the
+invalid-mask example. Importing a recipe changes the training configuration; it
+does not open a different server-side catalog. Restart with `--catalog` to change
+the available local assets. Public WMS previews are rendered inspection images;
+register downloaded assets in a training catalog before training on those sources.
+
+## Manual labeling window
+
+Choose an image in the workbench and click **Label this patch**. A separate
+window opens on the **original, untransformed image**, so augmentations never
+change the coordinates of saved labels. Both 1946 and modern imagery work.
+The existing server and SSH tunnel serve both windows; no second port is needed.
+
+- **Click to segment**: click inside a roof for an editable outline. Additional
+  clicks include more of the roof; right-click or Shift+click excludes a region.
+  Pick among available proposals, then **Accept polygon**. Proposals alone never
+  become saved manual labels. **New roof / clear clicks** starts another object.
+- **Segment Anything** uses a local SAM ViT-B checkpoint on CPU, with one cached
+  image embedding. The first click on an image takes longer than refinements.
+  Model scores are estimates, not measured roof-label accuracy.
+- **GrabCut** is a CPU fallback with point-based color initialization. Adjust its
+  search radius to contain the roof and use negative clicks to exclude neighbours.
+  It is less reliable on roofs with similar colours or strong shadows.
+- **Draw roof / Mark background / Mark ignore**: click vertices, then double-click
+  or press Enter to finish. **Edit vertices** selects and drags existing vertices;
+  double-click near an edge to insert a vertex. Delete a selected vertex using
+  its button, or delete a selected polygon with Delete. Pan, zoom and undo are
+  available. Ctrl/Cmd+S saves; Ctrl/Cmd+Z undoes edits; Escape cancels a draft.
+- **Save annotations** writes roof polygons, an RGB reference image, a binary
+  label PNG (`0=background, 1=roof`), and a separate validity PNG (`0=ignore,
+  1=reviewed`). Unreviewed pixels stay invalid by default. Mark background
+  examples explicitly, or select **Entire patch reviewed** only after checking
+  every roof: that makes the remaining image background. Ignore polygons still
+  override supervision. Holes in roof polygons stay unreviewed for partial labels.
+- Saved patches can be reopened. JSON drafts can be exported/imported on the same
+  image. Export the training recipe or combined catalog after saving. The catalog
+  uses absolute server paths; copying its JSON does not copy the underlying data.
+
+Manual artifacts are isolated from the delivered dataset. The default directory
+is `$ROOF_TOOL_ROOT/manual_annotations` when the EPFL environment is loaded,
+otherwise `data/manual_annotations` in the repository. Override it explicitly:
+
+```bash
+python view_dataset.py --port 0 \
+  --annotation-dir /rcp-scratch/students/giovanni_matteo_emma/.santanto/manual_annotations \
+  --sam-checkpoint /rcp-scratch/students/giovanni_matteo_emma/.santanto/models/sam_vit_b_01ec64.pth
+```
+
+The EPFL scratch environment has the labeling dependencies and SAM checkpoint
+installed. On another machine, install `requirements-labeling.txt` into an
+existing environment and choose a TorchVision build matching its PyTorch version.
+Get the ViT-B checkpoint from the [official SAM repository](https://github.com/facebookresearch/segment-anything#model-checkpoints)
+and store it outside a space-limited home. The app never downloads model weights
+at runtime. Without SAM, GrabCut remains available if OpenCV is installed; manual
+polygon drawing and saving require only the project's core dependencies.
+
+Each save creates immutable raster revisions and atomically publishes
+`<annotation-dir>/catalog.json`. Concurrent stale saves are rejected; export a
+draft before reloading if another window has saved newer changes. Existing scene
+IDs, imagery, automatic masks, and train/validation/test assignments are preserved;
+manual masks attach as `manual_modern` / `manual_1946` (or `manual_2026` for that
+catalog alias). Newly registered public patches cache only the selected image
+and inherit any overlapping catalog split; footprints crossing splits are rejected.
+Training recipes select the manual source explicitly. For example:
+
+```python
+from roof_segmentation.datasets import build_dataset
+recipe = {
+    "catalog": "/path/to/manual_annotations/catalog.json",
+    "task": "segmentation", "input_source": "modern", "pairing": "paired",
+    "mask_sources": ["manual_modern"], "size": 256, "encoding": "binary",
+}
+dataset = build_dataset(recipe, split="train")
+```
+
+These manual masks are binary, without the supplied automatic dataset's contour
+class. Adding `"automatic"` after the manual source also selects unedited scenes;
+source preference selects one whole mask per scene and does not fill unreviewed
+manual pixels from automatic labels. The delivered image files and labels are
+never overwritten. Unsaved labeling frames are limited to six in memory; save
+or export a draft before opening many more images. Browser regression checks can
+be run with `ROOF_BROWSER_TESTS=1 python -m pytest tests/test_viewer_browser.py`
+when Chrome/Chromium and websocket-client are already installed.

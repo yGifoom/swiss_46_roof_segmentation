@@ -6,7 +6,6 @@
       "group": "bern_block_001",
       "aligned": true,
       "images": {
-        "1926": {"path": "/path/to/1926/bern_block_001.tif", "bands": [1]},
         "1946": {"path": "/path/to/1946/bern_block_001.tif", "bands": [1]},
         "2026": {"path": "/path/to/modern/bern_block_001.jpg", "bands": [1, 2, 3]}
       },

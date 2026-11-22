@@ -67,6 +67,8 @@ class Flip(SharedTransform):
             if uniform(generator, 0, 1) < probability:
                 for key in ("input", "target", "valid", "input_valid"):
                     sample[key] = sample[key].flip(axis)
+                for key, values in sample.get("spatial_masks", {}).items():
+                    sample["spatial_masks"][key] = values.flip(axis)
         return sample
 
 
@@ -79,6 +81,8 @@ class Rotate90(SharedTransform):
         turns = int(torch.randint(4, (), generator=generator))
         for key in ("input", "target", "valid", "input_valid"):
             sample[key] = torch.rot90(sample[key], turns, (-2, -1))
+        for key, values in sample.get("spatial_masks", {}).items():
+            sample["spatial_masks"][key] = torch.rot90(values, turns, (-2, -1))
         return sample
 
 
@@ -92,6 +96,8 @@ class SharedResize(SharedTransform):
         target_mode = "nearest" if sample["_segmentation"] else "bilinear"
         sample["target"] = resize(sample["target"], self.size, target_mode)
         sample["valid"] = resize_valid(sample["valid"], self.size, target_mode)
+        for key, values in sample.get("spatial_masks", {}).items():
+            sample["spatial_masks"][key] = resize(values, self.size, "nearest")
         return sample
 
 
@@ -123,6 +129,9 @@ class RandomCrop(SharedTransform):
                                   (("target", "valid"), target_origin)):
             for key in keys:
                 sample[key] = sample[key][..., top:top + h, left:left + w]
+        top, left = target_origin
+        for key, values in sample.get("spatial_masks", {}).items():
+            sample["spatial_masks"][key] = values[..., top:top + h, left:left + w]
         return sample
 
 
@@ -203,6 +212,75 @@ class ColorJitter(ImageTransform):
         return image, valid
 
 
+def _require_unit_image(image, name):
+    if not torch.isfinite(image).all() or image.min() < 0 or image.max() > 1:
+        raise ValueError(f"Apply {name} before normalize, to finite values in [0,1]")
+
+
+class Brightness(ImageTransform):
+    """Deterministic brightness multiplier; zero is black, one is unchanged."""
+    def __init__(self, factor=1):
+        if not 0 <= factor <= 64:
+            raise ValueError("Brightness factor must be finite and in [0,64]")
+        self.factor = factor
+
+    def __call__(self, image, valid, generator):
+        _require_unit_image(image, "brightness")
+        return (image * self.factor).clamp(0, 1), valid
+
+
+class Contrast(ImageTransform):
+    """Adjust contrast around the mean luminance of valid image pixels."""
+    def __init__(self, factor=1):
+        if not 0 <= factor <= 64:
+            raise ValueError("Contrast factor must be finite and in [0,64]")
+        self.factor = factor
+
+    def __call__(self, image, valid, generator):
+        _require_unit_image(image, "contrast")
+        if self.factor == 1:
+            return image, valid
+        luminance, _ = Grayscale()(image, valid, generator)
+        mean = luminance[valid].mean() if valid.any() else image.new_zeros(())
+        return ((image - mean) * self.factor + mean).clamp(0, 1), valid
+
+
+class Exposure(ImageTransform):
+    """Change exposure by photographic stops: one stop doubles intensity."""
+    def __init__(self, stops=0):
+        if not -16 <= stops <= 16:
+            raise ValueError("Exposure stops must be finite and between -16 and 16")
+        self.stops = stops
+
+    def __call__(self, image, valid, generator):
+        _require_unit_image(image, "exposure")
+        return (image * 2 ** self.stops).clamp(0, 1), valid
+
+
+class Gain(ImageTransform):
+    """Linear intensity gain and additive offset, followed by clipping."""
+    def __init__(self, factor=1, offset=0):
+        if not 0 <= factor <= 64 or not -1 <= offset <= 1:
+            raise ValueError("Gain needs a finite factor in [0,64] and offset in [-1,1]")
+        self.factor, self.offset = factor, offset
+
+    def __call__(self, image, valid, generator):
+        _require_unit_image(image, "gain")
+        return (image * self.factor + self.offset).clamp(0, 1), valid
+
+
+class Gamma(ImageTransform):
+    """Power-law tone curve; gamma below one brightens midtones."""
+    def __init__(self, gamma=1):
+        if not 0 < gamma <= 8:
+            raise ValueError("Gamma must be finite and in (0,8]")
+        self.gamma = gamma
+
+    def __call__(self, image, valid, generator):
+        _require_unit_image(image, "gamma")
+        return image.pow(self.gamma), valid
+
+
 class GaussianNoise(ImageTransform):
     stochastic = True
 
@@ -230,7 +308,9 @@ class Normalize(ImageTransform):
 
 SHARED_TRANSFORMS = {"flip": Flip, "rotate90": Rotate90, "resize": SharedResize, "random_crop": RandomCrop}
 IMAGE_TRANSFORMS = {"grayscale": Grayscale, "downscale": Downscale, "resize": ImageResize,
-                    "color_jitter": ColorJitter, "gaussian_noise": GaussianNoise, "normalize": Normalize}
+                    "color_jitter": ColorJitter, "brightness": Brightness, "contrast": Contrast,
+                    "exposure": Exposure, "gain": Gain, "gamma": Gamma,
+                    "gaussian_noise": GaussianNoise, "normalize": Normalize}
 
 
 def build_transforms(specifications, shared=False, training=True):

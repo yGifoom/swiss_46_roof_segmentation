@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Roof Lab · Dataset workbench</title>
+  <link rel="stylesheet" href="/viewer.css"><script src="/viewer.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark">RL</span><span>ROOF LAB <small>DATASET WORKBENCH</small></span></a>
+    <div class="top-actions"><span class="local-badge">Local · read only</span><button id="importButton" class="button secondary">Import recipe</button><button id="exportButton" class="button primary">Export recipe</button></div>
+    <input id="importFile" type="file" accept="application/json,.json" hidden>
+  </header>
+  <section id="auth" class="auth" hidden><h1>Connect to your viewer</h1><p>Open the full URL printed by <code>view_dataset.py</code>, including its token, or paste the token below.</p><label>Session token <input id="token" type="password" autocomplete="off"></label><button id="unlock" class="button primary">Connect</button></section>
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="section-title"><span>DATA & GEOGRAPHY</span><span class="small-tag">EPSG:2056</span></div>
+      <label class="field">Starting dataset<select id="source"></select></label>
+      <label class="field">Compare with<select id="reference"></select></label>
+      <div class="two-fields"><label class="field">Footprint (metres)<select id="span"><option>64</option><option>128</option><option selected>256</option><option>512</option><option>1024</option></select></label><label class="field">Preview size<select id="size"><option>128</option><option>256</option><option selected>512</option><option>768</option><option>1024</option></select></label></div>
+      <label class="check"><input id="nearest" type="checkbox">Nearest available catalog crop</label>
+      <details class="custom-location"><summary>Custom LV95 coordinates</summary><div class="two-fields"><label class="field">Easting<input id="easting" type="number" step="0.1" value="2538363.36"></label><label class="field">Northing<input id="northing" type="number" step="0.1" value="1152684.2"></label></div><button id="customLocation" class="button secondary wide">Use this position</button></details>
+      <div class="divider"></div>
+      <div class="section-title"><span>TRANSFORM PIPELINE</span><button id="reset" class="text-button">Reset</button></div>
+      <p class="hint">Shared geometry first. Use Move up / Move down on each card to change execution and export order.</p>
+      <div class="tabs" role="tablist" aria-label="Transform pipeline"><button class="active" data-pipeline="input_transforms" role="tab" aria-selected="true">Input</button><button data-pipeline="shared_transforms" role="tab" aria-selected="false">Shared</button><button data-pipeline="target_transforms" role="tab" aria-selected="false">Target</button></div>
+      <div id="transforms"></div>
+      <div class="add-row"><select id="addType" aria-label="Transform to add"></select><button id="addTransform" class="button secondary">Add</button></div>
+      <div class="two-fields"><label class="field">Seed<input id="seed" type="number" min="0" max="2147483647" value="42"></label><label class="field">Augmentation<select id="split"><option value="train">Training</option><option value="val">Validation</option><option value="test">Test</option></select></label></div>
+      <div class="two-fields"><label class="field">Epoch<input id="epoch" type="number" min="0" max="1000000" value="0"></label><button id="rerollTransform" class="button secondary align-end">New transform draw</button></div>
+      <details class="recipe-settings"><summary>Training recipe settings</summary>
+        <label class="field">Task<select id="task"><option value="colorization">Colorization</option><option value="super_resolution">Super-resolution</option><option value="segmentation">Roof segmentation</option></select></label>
+        <label class="field">Pairing<select id="pairing"><option value="self">Clean target from same image</option><option value="paired">Registered image pair</option><option value="unpaired">Unpaired image domains</option></select></label>
+        <label class="field">Training target source<input id="targetSource" value="modern" placeholder="modern or 1946"></label>
+        <label class="field">Mask preference order<input id="maskPriority" placeholder="manual_1946, automatic"></label>
+        <label class="field">Training catalog<input id="catalogPath" placeholder="data/catalog.json"></label>
+        <label class="check"><input id="crossYear" type="checkbox">Allow cross-year roof supervision</label>
+        <p class="hint">The comparison image is a visual reference. These settings define the exported training task. Add public imagery to your training catalog before training on it.</p>
+      </details>
+      <p class="privacy-note">Only selected patches are read. No image collection or transformed dataset is copied.</p>
+    </aside>
+    <main>
+      <div class="intro"><div><p class="eyebrow">IMAGE EXPERIMENTS / 1946 & 2026</p><h1>Inspect a place. Shape the input.</h1><p class="subtitle">Compare the same footprint across time using the actual training transforms.</p></div><div class="intro-actions"><button id="labelPatch" class="button primary" disabled>Label this patch</button><button id="refresh" class="button secondary">Refresh preview</button></div></div>
+      <nav id="locations" class="locations" aria-label="Example locations"></nav>
+      <div class="view-toolbar"><div><span id="locationTitle" class="location-title">Lausanne · Cathedral</span><span id="coordinates" class="coordinates"></span></div><div class="view-actions"><button id="rerollLocation" class="text-button" hidden>Another sample</button><div class="segmented"><button id="sideMode" class="active">Side by side</button><button id="wipeMode">Wipe comparison</button></div></div></div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="error" class="error" role="alert" hidden></div>
+      <div id="loading" class="loading" role="status" hidden><span class="spinner"></span>Preparing selected patches…</div>
+      <section id="panels" class="panels" aria-label="Image comparison">
+        <article class="image-card"><div class="card-heading"><span class="card-kicker">STARTING IMAGE</span><span id="originalSource" class="card-source">2026</span></div><div class="image-stage"><img id="originalImage" alt="Original image at the selected location"><img id="originalInvalid" class="overlay invalid-layer" alt="Invalid supervision pixels overlay" hidden><span class="empty-label">Your selected patch appears here</span></div><div class="card-footer"><span id="originalShape">—</span><span>Unmodified</span></div></article>
+        <article class="image-card processed"><div class="card-heading"><span class="card-kicker">TRANSFORMED INPUT</span><span id="operationCount" class="card-source">Training pipeline</span></div><div class="image-stage"><img id="transformedImage" alt="Image after the configured training transforms"><img id="transformedInvalid" class="overlay invalid-layer" alt="Invalid pixels after shared geometry" hidden><img id="classesOverlay" class="overlay" alt="Roof class overlay after shared geometry" hidden><span class="empty-label">Adjust the pipeline on the left</span></div><div class="card-footer"><span id="transformedShape">—</span><a id="saveImage" download="transformed-preview.png" hidden>Save image</a></div></article>
+        <article class="image-card"><div class="card-heading"><span class="card-kicker">SAME-PLACE REFERENCE</span><span id="referenceSource" class="card-source">1946</span></div><div class="image-stage"><img id="referenceImage" alt="Reference dataset image covering exactly the same geographic footprint"><span id="referenceEmpty" class="empty-label">The other dataset, at the same position</span></div><div class="card-footer"><span id="referenceShape">—</span><span>Shared geometry applied</span></div></article>
+      </section>
+      <section id="wipePanel" class="wipe-panel" hidden><div class="wipe-stage"><img id="wipeReference" alt="Reference image for wipe comparison"><div id="wipeClip"><img id="wipeTransformed" alt="Transformed input for wipe comparison"></div><span class="wipe-label left">Transformed input</span><span class="wipe-label right">Reference</span></div><label class="wipe-control">Comparison position<input id="wipeSlider" type="range" min="0" max="100" value="50"></label></section>
+      <div class="under-images"><div class="overlay-controls"><label class="check"><input id="showInvalid" type="checkbox">Show invalid pixels</label><label class="check"><input id="showClasses" type="checkbox">Show roof classes</label><label class="check"><input id="pixelated" type="checkbox">Pixel grid</label><label class="zoom-control">Zoom <select id="zoom"><option value="1">Fit</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select></label><select id="maskSource" aria-label="Roof-mask source"><option value="">Preferred mask source</option></select></div><span class="legend"><i class="invalid-swatch"></i>Ignore <i class="roof-swatch"></i>Roof <i class="contour-swatch"></i>Contour</span></div>
+      <p id="pixelHint" class="hint" hidden>Scroll inside each image to inspect pixels. Grid lines mark individual image pixels; zoom affects the display only.</p>
+      <p id="maskStatus" class="mask-status" role="status">Select a patch to check annotation coverage.</p>
+      <div class="metadata-grid"><div><span class="meta-label">GEOGRAPHIC FOOTPRINT</span><strong id="footprintMeta">—</strong></div><div><span class="meta-label">VALID SUPERVISION</span><strong id="validMeta">No catalog mask selected</strong></div><div><span class="meta-label">TENSOR / DISPLAY</span><strong id="tensorMeta">—</strong></div><div><span class="meta-label">ON-DEMAND REQUESTS</span><strong id="networkMeta">—</strong></div></div>
+      <p id="sourceDetails" class="source-details"></p>
+      <details class="json-panel"><summary><span>Training-compatible JSON</span><span class="hint">Full DatasetConfig · import / export</span></summary><p class="hint">Edit the complete recipe, or import an existing recipe. Imported pipeline order and settings are preserved until you change them.</p><textarea id="recipeJson" spellcheck="false" aria-label="Training dataset recipe JSON"></textarea><div class="json-actions"><span id="jsonStatus" class="hint">Ready to export</span><button id="applyJson" class="button secondary">Apply JSON</button><button id="copyJson" class="button secondary">Copy JSON</button></div></details>
+      <footer>Imagery © swisstopo · <a href="https://docs.geo.admin.ch/visualize-data/wms.html" target="_blank" rel="noreferrer">WMS source</a> · Public views do not supply roof-label validity. Catalog overlays use the actual annotation masks.</footer>
+    </main>
+  </div>
+</body>
+</html>

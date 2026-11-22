@@ -27,7 +27,7 @@ def catalog(tmp_path):
         valid[:2] = 0
         y, x = np.mgrid[:16, :16]
         color = np.stack(((labels > 0) * 255, (x * 16 + index) % 256, y * 16), axis=-1).astype(np.uint8)
-        files = {"rgb": color, "1946": color[..., 0], "1926": color[..., 1],
+        files = {"rgb": color, "1946": color[..., 0],
                  "auto": labels, "manual": (labels == 2).astype(np.uint8), "valid": valid}
         for key, values in files.items():
             Image.fromarray(values).save(tmp_path / f"{name}_{key}.png")
@@ -37,7 +37,7 @@ def catalog(tmp_path):
             masks["manual_1946"] = {"path": f"{name}_manual.png", "validity": f"{name}_valid.png",
                                      "reference": "1946"}
         scenes.append({"id": name, "split": split, "group": name, "aligned": True,
-                       "images": {"2026": f"{name}_rgb.png", "1946": f"{name}_1946.png", "1926": f"{name}_1926.png"},
+                       "images": {"2026": f"{name}_rgb.png", "1946": f"{name}_1946.png"},
                        "masks": masks})
     path = tmp_path / "catalog.json"
     path.write_text(json.dumps({"scenes": scenes}))

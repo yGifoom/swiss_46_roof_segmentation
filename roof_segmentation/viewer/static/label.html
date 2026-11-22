@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Roof Lab · Manual labeling</title><link rel="stylesheet" href="/viewer.css"><link rel="stylesheet" href="/label.css"><script src="/label.js" defer></script></head>
+<body>
+<header class="topbar"><a href="/" class="brand"><span class="brand-mark">RL</span><span>ROOF LAB <small>MANUAL ANNOTATIONS</small></span></a><div class="top-actions"><span id="saveStatus" class="save-status">No patch open</span><button id="exportDraft" class="button secondary">Export draft</button><button id="save" class="button primary" disabled>Save annotations</button></div></header>
+<div class="label-layout">
+<aside class="label-sidebar">
+  <div class="section-title">LABELING TOOLS <span class="small-tag">Original pixels</span></div>
+  <p class="hint">Click a roof to propose its outline. Review it, then accept. Use polygon tools for precise corrections.</p>
+  <div class="tool-grid" role="group" aria-label="Annotation tools"><button class="tool active" data-tool="assist">Click to segment</button><button class="tool" data-tool="edit">Edit vertices</button><button class="tool" data-tool="roof">Draw roof</button><button class="tool" data-tool="background">Mark background</button><button class="tool" data-tool="ignore">Mark ignore</button><button class="tool" data-tool="pan">Pan image</button></div>
+  <label class="field">Segmentation assistant<select id="backend"><option value="sam">Segment Anything · CPU</option><option value="grabcut">GrabCut · CPU</option></select></label>
+  <p id="backendNote" class="hint"></p>
+  <div class="two-fields"><label class="field">Polygon detail (px)<input id="tolerance" type="number" min="0" max="8" step="0.5" value="1.5"></label><label class="field">GrabCut radius (px)<input id="radius" type="number" min="8" max="512" step="8" value="96"></label></div>
+  <p class="hint">Left click: include roof. Right click or Shift+click: exclude. Additional clicks refine the current proposal.</p>
+  <button id="resetPrompts" class="button secondary wide">New roof / clear clicks</button>
+  <div class="divider"></div>
+  <div class="section-title">PROPOSAL <span id="candidateCount" class="small-tag">None</span></div>
+  <select id="candidate" aria-label="Segmentation candidate" disabled></select>
+  <div class="proposal-actions"><button id="accept" class="button primary" disabled>Accept polygon</button><button id="discard" class="button secondary" disabled>Discard</button></div>
+  <p id="proposalNote" class="hint">Proposals are not saved until you accept them.</p>
+  <div class="divider"></div>
+  <div class="section-title">ANNOTATIONS <span id="polygonCount" class="small-tag">0</span></div>
+  <div id="polygonList" class="polygon-list"></div>
+  <div class="proposal-actions"><button id="undo" class="button secondary" disabled>Undo</button><button id="delete" class="button secondary" disabled>Delete selected</button></div>
+  <button id="removeVertex" class="text-button">Remove selected vertex</button>
+  <label class="check reviewed"><input id="reviewed" type="checkbox">Entire patch reviewed: outside roofs is background</label>
+  <p class="hint">Leave unchecked for partial labels. Only roof and background regions you mark become valid; ignore regions always stay excluded. Mark background examples too.</p>
+  <div class="divider"></div>
+  <label class="field">Saved patches<select id="saved"><option value="">Select a saved annotation…</option></select></label>
+  <button id="exportCatalog" class="button secondary wide">Export training catalog</button>
+  <button id="exportRecipe" class="button secondary wide">Export training recipe</button>
+  <label class="field import-draft">Import annotation draft<input id="importDraft" type="file" accept=".json,application/json"></label>
+</aside>
+<main class="label-main">
+  <div class="intro"><div><p class="eyebrow">HUMAN REVIEW / ROOF SUPERVISION</p><h1 id="patchTitle">Open a patch from the workbench</h1><p id="patchDetails" class="subtitle">The labeling window always uses the original, untransformed image.</p></div><span id="sourceBadge" class="small-tag">—</span></div>
+  <div id="error" class="error" role="alert" hidden></div><div id="notice" class="notice" role="status" hidden></div>
+  <div id="busy" class="loading" role="status" hidden><span class="spinner"></span><span id="busyText">Preparing image…</span></div>
+  <div class="canvas-toolbar"><div class="tool-hint" id="toolHint">Click a roof to propose a polygon.</div><label class="zoom-control">Zoom <select id="zoom"><option value="fit">Fit</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label><label class="check"><input id="showFill" type="checkbox" checked>Polygon fill</label><button id="finish" class="button secondary" disabled>Finish polygon</button></div>
+  <div id="viewport" class="label-viewport"><div id="scene" class="label-scene"><img id="image" alt="Original patch for manual roof labeling" draggable="false"><svg id="canvas" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Roof polygon editor"></svg></div><div id="empty" class="label-empty">In the dataset workbench, choose a patch and click <strong>Label this patch</strong>. This opens a separate labeling window.</div></div>
+  <div class="label-footer"><span><i class="key roof"></i>Roof <i class="key background"></i>Reviewed background <i class="key ignore"></i>Ignore <i class="key proposal"></i>Unaccepted proposal</span><span id="coordinates">Image pixel coordinates</span></div>
+  <p class="hint">Drawing: click vertices and double-click or Enter to finish. Editing: select a polygon, drag vertices; double-click an edge to add a vertex. Delete removes the selected polygon; Escape cancels a draft or proposal. Ctrl/Cmd+Z undoes edits; Ctrl/Cmd+S saves.</p>
+  <details class="storage-note"><summary>Storage and training</summary><p id="storagePath"></p><p>Provided images and automatic masks remain untouched. Saving writes manual polygons, a binary roof mask, an independent validity mask, and a training-compatible catalog. Existing dataset splits are retained. Automatic proposals require your review.</p><p id="recipeHint">Save an annotation to export its training recipe.</p></details>
+</main>
+</div>
+</body></html>

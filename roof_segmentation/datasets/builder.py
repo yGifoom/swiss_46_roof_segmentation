@@ -1,5 +1,4 @@
 """Construct segmentation, colorization and super-resolution datasets."""
-import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -9,6 +8,7 @@ from torch.utils.data import Dataset
 
 from .catalog import read_catalog, resolve_path
 from .readers import reader_for
+from .pipeline import apply_pipeline, sample_generator
 from .transforms import RandomCrop, SharedResize, build_transforms, resize, resize_valid, size_pair
 
 MAX_PATCH_PIXELS = 4096 * 4096
@@ -286,9 +286,7 @@ class ExperimentDataset(Dataset):
     def __getitem__(self, index):
         config = self.config
         scene, source, target, target_name, box, target_box = self.entries[index]
-        epoch = self.epoch if self.split == "train" else 0
-        seed = f"{config.seed}:{epoch}:{self.split}:{scene.id}:{box}".encode()
-        generator = torch.Generator().manual_seed(int.from_bytes(hashlib.sha256(seed).digest()[:8], "little"))
+        generator = sample_generator(config.seed, self.epoch, self.split, scene.id, box)
         target_scene = scene
         paired = config.pairing != "unpaired"
         if not paired:
@@ -312,12 +310,7 @@ class ExperimentDataset(Dataset):
             valid &= input_valid
         sample = {"input": image, "target": values, "valid": valid, "input_valid": input_valid,
                   "_segmentation": segmentation, "_paired": paired}
-        for transform in self.shared:
-            sample = transform(sample, generator)
-        for transform in self.input_pipeline:
-            sample["input"], sample["input_valid"] = transform(sample["input"], sample["input_valid"], generator)
-        for transform in self.target_pipeline:
-            sample["target"], sample["valid"] = transform(sample["target"], sample["valid"], generator)
+        sample = apply_pipeline(sample, self.shared, self.input_pipeline, self.target_pipeline, generator)
         if paired:
             sample["valid"] &= resize_valid(sample["input_valid"], sample["target"].shape[-2:], "nearest")
         if not sample["valid"].any() or not sample["input_valid"].any():
