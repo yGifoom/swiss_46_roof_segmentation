@@ -116,14 +116,16 @@ class PointSegmenter:
             candidates = []
             for mask, score in zip(masks, scores):
                 selected = prompted_component(mask, points, labels)
-                if any(selected[int(py), int(px)] for (px, py), label in zip(points, labels) if label == 0):
-                    continue
+                unmatched = sum(bool(selected[int(py),int(px)]) != bool(label)
+                                for (px,py),label in zip(points,labels))
                 polygons = polygonize(selected, tolerance)
                 if polygons:
                     candidates.append({"polygons": polygons, "score": float(score) if score is not None else None,
-                                       "area_pixels": int(selected.sum())})
-            candidates.sort(key=lambda item: item["score"] if item["score"] is not None else 0, reverse=True)
+                                       "area_pixels": int(selected.sum()),"unmatched_clicks":int(unmatched)})
+            candidates.sort(key=lambda item:(item["unmatched_clicks"],-(item["score"] or 0)))
             if not candidates:
                 raise ValueError("No usable roof polygon found; refine the clicks or use the polygon tool")
+            conflicts = candidates[0]["unmatched_clicks"]
+            warning = (f"The best proposal does not match {conflicts} click(s). Delete/refine clicks or edit the outline before accepting. " if conflicts else "")
             return {"candidates": candidates, "backend": backend,
-                    "notice": "Proposal only: review and accept the boundary before saving. SAM scores are model estimates, not measured accuracy."}
+                    "notice": warning+"Proposal only: review and accept the boundary before saving. SAM scores are model estimates, not measured accuracy."}

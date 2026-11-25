@@ -1,6 +1,7 @@
 """Start the local dataset browser; use SSH port forwarding for remote data."""
 import argparse
 import errno
+import getpass
 import os
 from pathlib import Path
 import signal
@@ -56,7 +57,8 @@ def main():
         server.service = service
         print(f"Dataset viewer (via SSH tunnel): http://127.0.0.1:8765/#token={token}", flush=True)
         print(f"Catalog scenes: {len(service.scenes)}. Images load only on demand; no dataset copies are written.", flush=True)
-        print(f"For remote use: ssh -N -L 8765:127.0.0.1:{server.server_port} santanto@dhlabsrv1.epfl.ch", flush=True)
+        ssh_host = os.environ.get("ROOF_SSH_HOST", f"{getpass.getuser()}@dhlabsrv1.epfl.ch")
+        print(f"For remote use: ssh -N -L 8765:127.0.0.1:{server.server_port} {ssh_host}", flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nViewer stopped; listening socket closed.", flush=True)

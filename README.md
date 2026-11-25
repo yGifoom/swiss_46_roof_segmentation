@@ -244,28 +244,43 @@ geographically separate regions.
 
 ### EPFL dhlabsrv1 setup
 
-`scripts/setup_epfl_environment.sh` installs the project and test dependencies
-using system Python 3.12 and a private environment on the granted scratch space.
-It bootstraps uv using the server's shared `/opt/anaconda3` pip, without changing
-that shared installation. PyTorch is pinned to the CUDA 12.6 build of 2.10.0 for
-the server's RTX 8000 cards. Environment packages, uv/pip downloads, temporary
-files, CUDA, Torch and Hugging Face caches stay under
-`/rcp-scratch/students/giovanni_matteo_emma/.santanto/` for this account.
+Everyone uses the existing team environment and SAM checkpoint under
+`/rcp-scratch/students/giovanni_matteo_emma/.santanto/`. From your own repository
+clone on the server, activate it with:
 
 ```bash
-bash scripts/setup_epfl_environment.sh
-source ~/.config/roof-segmentation/env.sh
-source "$ROOF_VENV/bin/activate"
-python -m pip check
+source scripts/use_shared_environment.sh
+python view_dataset.py --port 0
+# Or run training from this same activated environment:
+python train.py --config configs/baseline.json \
+  --dataset-config configs/datasets/provided_roofs.json --output runs/my-experiment
 ```
 
-The setup adds a small cache-configuration snippet to `.profile` and `.bashrc`;
-it does not automatically activate the Python environment. Original startup
-files and an installed dependency snapshot are saved under the private scratch
-directory's `setup/` subdirectory. Codex authentication and configuration remain
-in home. The setup scripts and requirements have also been copied to
-`~/.local/share/roof-segmentation/setup/` on the remote server, so that copy of
-the installer can be run before the scaffold is pushed to the remote checkout.
+The activation script installs nothing and does not change permissions or startup
+files. It selects the shared Python environment, SAM checkpoint and annotation
+catalog. Temporary files and compiler/download caches get per-user subdirectories
+inside `.santanto`; they do not consume home storage. Each person should start a
+viewer on a free server port (`--port 0`) and use their printed SSH tunnel command;
+the command uses their own server login. All viewers save manual work in
+`.santanto/manual_annotations`, with a shared writer lock and revision checks.
+New annotation files/directories inherit that folder's sharing permissions, so
+one person's restrictive umask does not prevent the next person saving labels.
+
+A copy of the activation script is also available on the server before these
+changes are pushed:
+
+```bash
+source /rcp-scratch/students/giovanni_matteo_emma/.santanto/setup/use_shared_environment.sh
+```
+
+`bash scripts/setup_epfl_environment.sh` now verifies/activates this existing
+shared setup in its subprocess and prints the source command above. It does not
+reinstall shared packages. The older installer remains available explicitly as
+`bash scripts/setup_epfl_environment.sh --private [scratch-directory]`; that creates
+`.<username>-private`, so it cannot accidentally reset `.santanto` permissions.
+It pins PyTorch 2.10.0/CUDA 12.6 for this server and uses uv without modifying
+system Anaconda. Large environments and caches remain on scratch. Codex account
+authentication/configuration remains in each person's home and is not shared.
 
 Codex itself is already installed at `~/.local/bin/codex`. On this Ubuntu 24.04
 host, its bundled bubblewrap helper fails to configure the sandbox network
@@ -610,7 +625,7 @@ The existing server and SSH tunnel serve both windows; no second port is needed.
 
 - **Click to segment**: click inside a roof for an editable outline. Additional
   clicks include more of the roof; right-click or Shift+click excludes a region.
-  Pick among available proposals, then **Accept polygon**. Proposals alone never
+  Pick among available proposals, then **Keep roof & new trial**. Proposals alone never
   become saved manual labels. **New roof / clear clicks** starts another object.
 - **Segment Anything** uses a local SAM ViT-B checkpoint on CPU, with one cached
   image embedding. The first click on an image takes longer than refinements.
@@ -634,7 +649,7 @@ The existing server and SSH tunnel serve both windows; no second port is needed.
   uses absolute server paths; copying its JSON does not copy the underlying data.
 
 Manual artifacts are isolated from the delivered dataset. The default directory
-is `$ROOF_TOOL_ROOT/manual_annotations` when the EPFL environment is loaded,
+is `$ROOF_TOOL_ROOT/manual_annotations` when the shared EPFL environment is loaded,
 otherwise `data/manual_annotations` in the repository. Override it explicitly:
 
 ```bash
@@ -678,3 +693,55 @@ never overwritten. Unsaved labeling frames are limited to six in memory; save
 or export a draft before opening many more images. Browser regression checks can
 be run with `ROOF_BROWSER_TESTS=1 python -m pytest tests/test_viewer_browser.py`
 when Chrome/Chromium and websocket-client are already installed.
+
+
+### Independent click trials and cross-year review
+
+The labeling window now lists foreground/background clicks. Select a marker or
+list entry and use **Delete selected click** (or Delete); **Undo last click** and
+Alt+click on a marker also remove prompts. Clicks made during inference are queued
+and only the newest prompt set updates the proposal. Errors and timeouts leave
+clicks editable and offer **Retry segmentation**. A displayed 64-click safeguard
+applies per trial; it does not limit the number of roofs in an image.
+
+Use **Keep roof & new trial** after reviewing each roof. This appends the accepted
+polygon and starts a separate prompt set while retaining previous roofs. If a
+refinement fails, **Restore last good trial** brings back the last successful
+outline and its clicks for review. Candidates that do not satisfy every click
+are shown with an explicit unmatched-click warning instead of rejecting every
+proposal just because a negative click lies inside it. They remain proposals.
+
+**Save completed roofs** checkpoints accepted annotations while leaving an active
+trial editable. It always saves partial supervision: unmarked areas remain
+ignored even if the full-patch review checkbox is selected. **Export completed
+roofs** downloads a partial annotation JSON, without the active trial. The normal
+**Export draft** also retains unfinished click prompts for same-frame recovery.
+No unfinished proposal is silently accepted or written as a roof.
+
+The labeling page shows the same geographic footprint in the other year, defaulting
+to 1946 when labeling modern imagery. Pan and zoom are synchronized. **Current
+polygons / proposal** overlays live outlines; **Training mask · current draft**
+rasterizes accepted polygons with the actual training validity rules; **Training
+mask · last saved** reads the committed PNG files. **Show ignored pixels** overlays
+the excluded pixels. Reference errors do not disable editing the original image.
+Use this comparison to check whether a modern building existed in 1946; overlaying
+its outline does not automatically register that building as historical ground truth.
+
+Manual roof/background regions create their own valid pixels and can therefore
+recover supervision where the supplied *annotation* mask was invalid. Explicit
+manual ignore regions and missing *image coverage* stay invalid. The original
+labels and validity files are unchanged; training must select `manual_modern` or
+`manual_1946` from the exported catalog to use the manual supervision.
+
+
+### Roof brush for small holes
+
+Select **Roof brush / fill holes**, set its diameter in original image pixels,
+and click or drag over a missed roof region. Each dot or stroke becomes a manual
+roof annotation and appears on the same-place reference image. **Undo** removes
+the last stroke; selecting its annotation and choosing **Delete selected** removes
+it later. Saving rasterizes the strokes into the binary roof and validity PNGs,
+so painted pixels are reviewed roof rather than merely a display overlay. Brush
+strokes remain editable as paths in draft exports and saved annotations. Explicit
+ignore polygons and missing image coverage always remain invalid; delete an
+explicit ignore polygon if you intend to review that region as roof instead.

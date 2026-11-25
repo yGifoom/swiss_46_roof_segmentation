@@ -178,6 +178,39 @@ def test_browser_sampling_navigation_grid_and_transform_order(tmp_path):
             assert time.monotonic()<deadline,"Labeling frame did not load"
             time.sleep(.05)
         assert evaluate('$("backend").value')=="grabcut"
+        # Delayed responses exercise rapid clicks, stale results and recovery at
+        # the prompt limit without running GrabCut 64 times.
+        evaluate('''window.originalApi=api; window.promptCalls=[];
+          window.waitLabel=async predicate=>{for(let i=0;i<300;i++){if(predicate())return true;await new Promise(r=>setTimeout(r,20));}throw Error("Labeling state did not settle");};
+          api=async(path,body,options)=>{
+            if(path!=="/api/labeling/propose")return originalApi(path,body,options);
+            promptCalls.push(body.points.length);await new Promise(r=>setTimeout(r,35));
+            return {candidates:[{polygons:[{points:[[10,10],[50,10],[50,50],[10,50]],holes:[]}],area_pixels:body.points.length,score:null}],notice:"Synthetic delayed proposal"};
+          };
+          for(let i=0;i<65;i++)addPrompt([10+i*3,20],1);window.promptLimitWasShown=$("error").textContent.includes("64-click limit");true''')
+        assert evaluate('editor.points.length')==64
+        assert evaluate("promptLimitWasShown")
+        evaluate('waitLabel(()=>!editor.busy&&editor.candidates.length>0)')
+        assert evaluate('editor.candidates[0].area_pixels')==64
+        assert evaluate('promptCalls.length')==2
+        evaluate('document.querySelectorAll(".prompt-row")[30].click();$("removePrompt").click();true')
+        evaluate('waitLabel(()=>!editor.busy&&editor.candidates.length>0)')
+        assert evaluate('editor.points.length')==63
+        assert evaluate('editor.candidates[0].area_pixels')==63
+        evaluate('$("undoPrompt").click();true')
+        evaluate('waitLabel(()=>!editor.busy&&editor.candidates.length>0)')
+        assert evaluate('editor.points.length')==62
+        evaluate('$("resetPrompts").click();true')
+        assert evaluate('editor.points.length')==0
+        # A timed-out request must clear busy state and keep editable clicks.
+        evaluate('''window.originalTimeout=setTimeout;
+          window.setTimeout=(callback,delay,...args)=>originalTimeout(callback,delay===180000?10:delay,...args);
+          api=async(path,body,options)=>{if(path!=="/api/labeling/propose")return originalApi(path,body,options);return new Promise((resolve,reject)=>options.signal.addEventListener("abort",()=>reject(new DOMException("timeout","AbortError")),{once:true}));};
+          addPrompt([100,100],1);true''')
+        evaluate('waitLabel(()=>!editor.busy)')
+        assert evaluate('$("error").textContent.includes("timed out")')
+        assert evaluate('editor.points.length')==1
+        evaluate('window.setTimeout=originalTimeout;api=originalApi;$("resetPrompts").click();true')
         evaluate('$("radius").value=300; const r=$("canvas").getBoundingClientRect(); $("canvas").dispatchEvent(new MouseEvent("click",{clientX:r.left+r.width/2,clientY:r.top+r.height/2,bubbles:true})); true')
         deadline=time.monotonic()+30
         while not evaluate('!editor.busy && editor.candidates.length>0'):
@@ -187,6 +220,9 @@ def test_browser_sampling_navigation_grid_and_transform_order(tmp_path):
         evaluate('$("accept").click(); true')
         assert evaluate('editor.polygons.length')==1
         assert evaluate('editor.dirty && !editor.reviewed')
+        evaluate('waitLabel(()=>!!$("referenceImage").getAttribute("src"))')
+        assert evaluate('$("referenceSource").value')=="1946"
+        assert evaluate('document.querySelectorAll("#referenceCanvas .annotation").length')==1
         evaluate('setTool("edit"); true')
         call("Page.bringToFront",{})
         before_vertices=evaluate('editor.polygons[0].points.map(p=>p.slice())')
@@ -207,6 +243,53 @@ def test_browser_sampling_navigation_grid_and_transform_order(tmp_path):
         assert evaluate('!editor.dirty')
         assert (tmp_path/"manual"/"catalog.json").exists()
         assert evaluate('$("error").hidden'),evaluate('$("error").textContent')
+        evaluate('$("outputMode").value="saved";$("outputMode").dispatchEvent(new Event("change"));true')
+        evaluate('waitLabel(()=>!$("outputRoof").hidden)')
+        assert evaluate('$("outputStatus").textContent.includes("Saved raster mask")')
+        assert evaluate('$("referenceCanvas").hidden')
+        evaluate('$("showIgnored").click();true')
+        assert evaluate('!$("outputIgnored").hidden')
+        # Checkpoint accepted roofs while a separate refinement trial fails.
+        prior_revision=evaluate('editor.revision')
+        evaluate('''window.trialApi=api;window.trialCalls=0;
+          api=async(path,body,options)=>{if(path!=="/api/labeling/propose")return trialApi(path,body,options);
+            if(++trialCalls>1)throw Error("Synthetic refinement failed after two clicks");
+            return {candidates:[{polygons:[{points:[[110,110],[160,110],[160,160],[110,160]],holes:[]}],area_pixels:2500,score:null}],notice:"Last good trial"};};
+          setTool("assist");addPrompt([125,125],1);true''')
+        evaluate('waitLabel(()=>!editor.busy&&editor.candidates.length>0)')
+        evaluate('addPrompt([130,130],0);true')
+        evaluate('waitLabel(()=>!editor.busy)')
+        assert evaluate('$("error").textContent.includes("two clicks")')
+        assert evaluate('!$("restoreTrial").disabled')
+        evaluate('$("reviewed").click();$("saveCompleted").click();true')
+        evaluate('waitLabel(()=>!editor.busy)')
+        assert evaluate('editor.revision')!=prior_revision
+        assert evaluate('editor.points.length')==2
+        checkpoint=json.loads((tmp_path/'manual'/'catalog.json').read_text())
+        checkpoint=next(iter(checkpoint['_manual_annotations'].values()))
+        assert not checkpoint['fully_reviewed']
+        assert len(checkpoint['polygons'])==2
+        evaluate('$("restoreTrial").click();true')
+        assert evaluate('editor.points.length')==1
+        assert evaluate('editor.candidates.length')==1
+        evaluate('$("accept").click();true')
+        assert evaluate('editor.polygons.length')==3
+        assert evaluate('editor.points.length')==0
+        evaluate('window.download=(name,data)=>window.exportedPartial={name,data};$("exportCompleted").click();api=trialApi;$("outputMode").value="polygons";refreshOutput();true')
+        partial=evaluate('exportedPartial')
+        assert len(partial['data']['polygons'])==3 and not partial['data']['fully_reviewed']
+        assert 'trial' not in partial['data']
+        evaluate('setTool("brush");$("brushSize").value=8;true')
+        brush_point=evaluate('(()=>{const r=$("canvas").getBoundingClientRect();return {x:r.left+70*r.width/editor.frame.frame.width,y:r.top+70*r.height/editor.frame.frame.height}})()')
+        count=evaluate('editor.polygons.length')
+        call("Input.dispatchMouseEvent",{"type":"mousePressed","x":brush_point["x"],"y":brush_point["y"],"button":"left","clickCount":1})
+        call("Input.dispatchMouseEvent",{"type":"mouseMoved","x":brush_point["x"]+5,"y":brush_point["y"]+2,"button":"left","buttons":1})
+        call("Input.dispatchMouseEvent",{"type":"mouseReleased","x":brush_point["x"]+5,"y":brush_point["y"]+2,"button":"left","clickCount":1})
+        assert evaluate('editor.polygons.length')==count+1
+        assert evaluate('editor.polygons.at(-1).type')=='brush'
+        assert evaluate('document.querySelectorAll("#referenceCanvas .brush-stroke").length')==1
+        evaluate('$("undo").click();true')
+        assert evaluate('editor.polygons.length')==count
         call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 1100, "deviceScaleFactor": 1, "mobile": False})
         screenshot=call("Page.captureScreenshot",{"format":"png"})
         (tmp_path/"labeling-browser.png").write_bytes(base64.b64decode(screenshot["data"]))

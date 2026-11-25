@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import stat
 import threading
 import uuid
 
@@ -37,12 +38,33 @@ def _json(value):
     return json.dumps(value, default=str, allow_nan=False, ensure_ascii=False, indent=2).encode()
 
 
+def _annotation_directory(path):
+    """New artifact directories inherit parent sharing, even under umask 077.
+
+    Existing directories and ACL entries are not rewritten. Setgid/default ACLs
+    on the configured annotation root continue to govern group inheritance.
+    """
+    path = Path(path)
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        mode = stat.S_IMODE(directory.parent.stat().st_mode) & 0o2777
+        try:
+            directory.mkdir(mode=mode)
+        except FileExistsError:
+            continue
+        directory.chmod(mode)
+
+
 def _atomic(path, payload):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _annotation_directory(path.parent)
     temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         with temporary.open("wb") as stream:
+            os.fchmod(stream.fileno(),stat.S_IMODE(path.parent.stat().st_mode)&0o666)
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
@@ -90,6 +112,7 @@ def rasterize(polygons, width, height, reviewed, coverage):
         raise ValueError("Provide at most 128 polygons and a boolean fully_reviewed flag")
     labels = np.zeros((height,width), dtype=np.uint8)
     valid = np.full((height,width), int(reviewed), dtype=np.uint8)
+    ignored = np.zeros((height,width),dtype=bool)
     cleaned, identifiers = [], set()
     for polygon in polygons:
         if not isinstance(polygon,dict):
@@ -101,6 +124,31 @@ def rasterize(polygons, width, height, reviewed, coverage):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",identifier) or identifier in identifiers:
             raise ValueError("Polygon IDs must be unique simple identifiers")
         identifiers.add(identifier)
+        if polygon.get("type") == "brush":
+            points = polygon.get("points",[])
+            radius = polygon.get("radius")
+            if label != "roof" or not isinstance(points,list) or not 1<=len(points)<=2048:
+                raise ValueError("Roof brush strokes need 1–2048 points")
+            if type(radius) is not int or not 1<=radius<=32:
+                raise ValueError("Brush radius must be an integer from 1 to 32 pixels")
+            for point in points:
+                if (not isinstance(point,(list,tuple)) or len(point)!=2
+                    or not all(type(v) in (int,float) and math.isfinite(v) for v in point)
+                    or not (0<=point[0]<=width-1 and 0<=point[1]<=height-1)):
+                    raise ValueError("Brush points must lie inside the original image")
+            region = Image.new("L",(width,height))
+            draw = ImageDraw.Draw(region)
+            coordinates=[(round(x),round(y)) for x,y in points]
+            if len(coordinates)>1:
+                draw.line(coordinates,fill=1,width=2*radius+1,joint="curve")
+            for x,y in coordinates:
+                draw.ellipse((x-radius,y-radius,x+radius,y+radius),fill=1)
+            inside=np.asarray(region).astype(bool)
+            labels[inside]=1
+            valid[inside]=1
+            cleaned.append({"id":identifier,"label":"roof","type":"brush","points":points,
+                            "radius":radius,"holes":[],"origin":"brush"})
+            continue
         points = _ring(polygon["points"],width,height)
         holes = polygon.get("holes",[])
         if not isinstance(holes,list) or len(holes)>32:
@@ -116,12 +164,13 @@ def rasterize(polygons, width, height, reviewed, coverage):
         inside = np.asarray(region).astype(bool)
         if label == "ignore":
             valid[inside] = 0
+            ignored |= inside
         else:
             labels[inside] = int(label == "roof")
             valid[inside] = 1
         cleaned.append({"id":identifier,"label":label,"points":points,"holes":holes,
                         "origin":str(polygon.get("origin","manual"))[:80]})
-    valid &= coverage.astype(np.uint8)
+    valid &= (coverage & ~ignored).astype(np.uint8)
     return labels,valid,cleaned
 
 
@@ -228,13 +277,69 @@ class LabelingService:
     def propose(self, request):
         with self.lock:
             frame = self._frame(request["frame_id"])
-            return self.segmenter.propose(frame.id,frame.image,request["points"],request["labels"],
-                                          request.get("backend","sam"),request.get("tolerance",1.5),request.get("radius",96))
+        # Predictor synchronization belongs to the segmenter. A long embedding
+        # must not block saving annotations or opening the comparison image.
+        return self.segmenter.propose(frame.id,frame.image,request["points"],request["labels"],
+                                      request.get("backend","sam"),request.get("tolerance",1.5),request.get("radius",96))
+
+    def reference(self, request):
+        with self.lock:
+            frame = self._frame(request["frame_id"])
+        source = request.get("source","1946")
+        if source not in {item["id"] for item in self.viewer.sources() if item["enabled"]}:
+            raise ValueError("Select an available reference dataset")
+        bounds = frame.metadata["bounds"]
+        if bounds is None:
+            raise ValueError("This frame has no geographic bounds for a same-place comparison")
+        scene = self.viewer.by_id.get(frame.metadata["scene_id"])
+        with self.viewer.render_lock:
+            patch = self.viewer._patch(source,scene,bounds,(frame.metadata["height"],frame.metadata["width"]))
+        return {"frame_id":frame.id,"source":source,"bounds":bounds,
+                "width":frame.metadata["width"],"height":frame.metadata["height"],
+                "image":encode_png(patch.image),"detail":patch.detail,
+                "coverage_fraction":float(patch.valid.float().mean()),
+                "notice":"Annotations are aligned by geographic footprint. A modern roof outline does not establish its presence or exact outline in 1946."}
+
+    def output(self, request):
+        with self.lock:
+            frame = self._frame(request["frame_id"])
+            mode = request.get("mode","draft")
+            if mode == "saved":
+                doc = self._index().get("_manual_annotations",{}).get(frame.id)
+                if doc is None:
+                    raise ValueError("Save this frame before viewing its saved training mask")
+                with Image.open(doc["labels_path"]) as image:
+                    labels = np.array(image)
+                with Image.open(doc["validity_path"]) as image:
+                    valid = np.array(image)
+                revision = doc["revision"]
+            elif mode == "draft":
+                labels,valid,_ = rasterize(request.get("polygons",[]),frame.metadata["width"],frame.metadata["height"],
+                                           request.get("fully_reviewed",False),frame.coverage)
+                revision = None
+            else:
+                raise ValueError("Output mode must be draft or saved")
+        roof = np.zeros((*labels.shape,4),np.uint8)
+        roof[(labels>0)&(valid>0)] = [34,211,238,145]
+        ignored = np.zeros_like(roof)
+        ignored[valid==0] = [244,63,94,105]
+        return {"frame_id":frame.id,"mode":mode,"revision":revision,
+                "roof_overlay":encode_png(roof),"ignored_overlay":encode_png(ignored),
+                "mask":encode_png(torch.from_numpy(labels).float()[None]),
+                "validity":encode_png(torch.from_numpy(valid).float()[None]),
+                "valid_pixels":int(valid.sum()),"roof_pixels":int(((labels>0)&(valid>0)).sum()),
+                "notice":"Manual roof/background regions use their own validity, independent of the automatic annotation validity. Explicit ignore regions and missing image coverage remain excluded."}
 
     @contextlib.contextmanager
     def _file_lock(self):
-        self.root.mkdir(parents=True,exist_ok=True)
-        with (self.root / ".writer.lock").open("a+b") as stream:
+        _annotation_directory(self.root)
+        lock = self.root / ".writer.lock"
+        mode = stat.S_IMODE(self.root.stat().st_mode)&0o666
+        if lock.exists() and lock.stat().st_uid == os.getuid():
+            lock.chmod(mode)
+        with lock.open("a+b") as stream:
+            if os.fstat(stream.fileno()).st_uid == os.getuid():
+                os.fchmod(stream.fileno(),mode)
             import fcntl
             fcntl.flock(stream,fcntl.LOCK_EX)
             try:

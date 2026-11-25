@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # User-level setup. Keep the environment, downloads and caches off the 5 GB home.
 set -euo pipefail
+if [ "${1:-}" = "--shared" ]; then shift; fi
+# The existing team environment is the default; joining never reinstalls packages
+# or changes permissions/ownership. Keep the original installer as an explicit option.
+if [ "${1:-}" != "--private" ]; then
+    source "$(dirname -- "${BASH_SOURCE[0]}")/use_shared_environment.sh" "${1:-/rcp-scratch/students/giovanni_matteo_emma/.santanto}"
+    echo 'To activate in your current terminal: source scripts/use_shared_environment.sh'
+    exit 0
+fi
+shift
 umask 077
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 scratch_dir=${1:-/rcp-scratch/students/giovanni_matteo_emma}
-tool_root="$scratch_dir/.$(id -un)"
+tool_root="$scratch_dir/.$(id -un)-private"
 python_env="$tool_root/envs/roof-segmentation"
 
 if [ ! -d "$scratch_dir" ] || [ ! -w "$scratch_dir" ]; then

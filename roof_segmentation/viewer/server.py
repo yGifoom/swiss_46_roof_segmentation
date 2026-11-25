@@ -80,7 +80,7 @@ def make_server(service, port=8765, token=None):
         def do_POST(self):
             if not self.authorized():
                 return
-            if self.path not in {"/api/preview", "/api/recipe", "/api/labeling/open", "/api/labeling/propose", "/api/labeling/save"}:
+            if self.path not in {"/api/preview", "/api/recipe", "/api/labeling/open", "/api/labeling/propose", "/api/labeling/save", "/api/labeling/reference", "/api/labeling/output"}:
                 self.send_content(404, {"error": "Not found"})
                 return
             try:

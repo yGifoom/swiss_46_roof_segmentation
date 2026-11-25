@@ -162,6 +162,12 @@ def test_sam_prompts_embedding_cache_and_proposals(monkeypatch,tmp_path):
         assert result['candidates'][0]['score']==.9
     assert calls.count('embedding')==1
     assert calls[1]['point_labels'].tolist()==[1]
+    # An imperfect negative prompt used to discard every candidate and leave
+    # the user stuck after just two clicks. Preserve the editable proposal and
+    # report the mismatch instead of silently rejecting all masks.
+    result=segmenter.propose('frame',np.zeros((64,64,3),np.uint8),[[20,20],[25,25]],[1,0],backend='sam')
+    assert result['candidates'][0]['unmatched_clicks']==1
+    assert 'does not match 1' in result['notice']
 
 
 def test_frame_path_traversal_and_unknown_frames_are_rejected(workspace):
@@ -211,3 +217,109 @@ def test_historical_annotation_registers_same_extent_and_preserves_split(workspa
     assert scene.masks['manual_1946'].reference=='1946'
     dataset=build_dataset(saved['recipe'],split='val')
     assert len(dataset)==1 and dataset[0]['target_source']=='manual_1946'
+
+
+def test_reference_uses_exact_frame_bounds_without_transferring_labels(workspace):
+    import torch
+    from roof_segmentation.viewer.service import Patch
+    viewer,labeler=workspace
+    calls=[]
+    class Maps:
+        enabled=True
+        def fetch(self,source,bounds,size):
+            calls.append((source,bounds,size))
+            return Patch(torch.full((3,*size),.5),torch.ones(1,*size,dtype=torch.bool),'Historical fixture')
+    viewer.provider=Maps()
+    opened=open_frame(labeler)
+    reference=labeler.reference({'frame_id':opened['frame_id'],'source':'1946'})
+    assert reference['bounds']==opened['frame']['bounds']
+    assert calls==[('1946',opened['frame']['bounds'],(128,128))]
+    assert reference['coverage_fraction']==1
+    assert not labeler.root.exists()
+    assert 'presence' in reference['notice']
+
+
+def test_output_preview_matches_saved_rasters_and_manual_overrides_auto_invalid(workspace):
+    import base64,io
+    viewer,labeler=workspace
+    opened=open_frame(labeler)
+    query=save_request(opened)
+    draft=labeler.output({**query,'mode':'draft'})
+    mask=np.array(Image.open(io.BytesIO(base64.b64decode(draft['mask'].split(',')[1]))))
+    valid=np.array(Image.open(io.BytesIO(base64.b64decode(draft['validity'].split(',')[1]))))
+    assert mask[25,25]==255 and valid[25,25]==255
+    assert valid[35,35]==0 and valid[110,110]==0
+    assert not labeler.root.exists()
+    saved=labeler.save(query)
+    actual=labeler.output({'frame_id':opened['frame_id'],'mode':'saved'})
+    assert actual['mask']==draft['mask'] and actual['validity']==draft['validity']
+    assert actual['revision']==saved['annotations']['revision']
+    assert actual['valid_pixels']==saved['valid_pixels']
+    actual=labeler.output({**query,'mode':'draft','fully_reviewed':True})
+    assert actual['valid_pixels']>draft['valid_pixels']
+
+
+def test_missing_reference_or_unsaved_output_is_recoverable(workspace):
+    viewer,labeler=workspace
+    opened=open_frame(labeler)
+    with pytest.raises(ValueError,match='available'):
+        labeler.reference({'frame_id':opened['frame_id'],'source':'1946'})
+    with pytest.raises(ValueError,match='Save'):
+        labeler.output({'frame_id':opened['frame_id'],'mode':'saved'})
+    assert labeler.save(save_request(opened))['valid_pixels']>0
+
+
+def test_roof_brush_fills_holes_and_preserves_ignore_and_coverage():
+    roof=polygon('roof','roof',[[5,5],[50,5],[50,50],[5,50]])
+    roof['holes']=[[[20,20],[30,20],[30,30],[20,30]]]
+    ignore=polygon('ignore','ignore',[[22,22],[24,22],[24,24],[22,24]])
+    brush={'id':'fill','type':'brush','label':'roof','points':[[25,25]],'radius':8,'holes':[]}
+    coverage=np.ones((64,64),dtype=bool);coverage[26,26]=False
+    labels,valid,cleaned=rasterize([roof,ignore,brush],64,64,False,coverage)
+    assert labels[25,25]==1 and valid[25,25]==1
+    assert valid[20,20]==1  # Painted former courtyard/hole corner.
+    assert valid[23,23]==0  # Explicit ignore wins over the brush.
+    assert valid[26,26]==0  # Missing image coverage is never trusted.
+    assert cleaned[2]['type']=='brush' and cleaned[2]['radius']==8
+    _,without_brush,_=rasterize([roof,ignore],64,64,False,coverage)
+    assert without_brush[25,25]==0
+
+
+def test_brush_stroke_saves_reloads_and_trains(workspace):
+    viewer,labeler=workspace
+    opened=open_frame(labeler)
+    stroke={'id':'stroke','type':'brush','label':'roof','points':[[10,10],[20,10]],'radius':3}
+    saved=labeler.save(save_request(opened,polygons=[stroke]))
+    reloaded=LabelingService(viewer,labeler.root).open({'frame_id':opened['frame_id']})
+    assert reloaded['annotations']['polygons'][0]['type']=='brush'
+    sample=build_dataset({**saved['recipe'],'size':128},split='val')[0]
+    assert sample['target'][0,10,15]==1 and sample['valid'][0,10,15]
+    assert not sample['valid'][0,30,30]
+
+
+@pytest.mark.parametrize('stroke',[
+    {'points':[[5,5]],'radius':0}, {'points':[[5,5]],'radius':3.5},
+    {'points':[[float('nan'),5]],'radius':3},{'points':[[65,5]],'radius':3},
+])
+def test_bad_brush_strokes_are_rejected(stroke):
+    with pytest.raises(ValueError):
+        rasterize([{'id':'bad','type':'brush','label':'roof',**stroke}],64,64,False,np.ones((64,64),bool))
+
+
+@pytest.mark.parametrize('mode',[0o777,0o770,0o700])
+def test_new_annotation_artifacts_inherit_root_sharing_under_private_umask(workspace,mode):
+    import os,stat
+    viewer,labeler=workspace
+    labeler.root.mkdir();labeler.root.chmod(mode)
+    opened=open_frame(labeler)
+    previous=os.umask(0o077)
+    try:
+        saved=labeler.save(save_request(opened))
+    finally:
+        os.umask(previous)
+    for name in ('catalog.json','.writer.lock'):
+        assert stat.S_IMODE((labeler.root/name).stat().st_mode)==mode&0o666
+    for name in ('labels_path','validity_path'):
+        file=Path(saved['annotations'][name])
+        assert stat.S_IMODE(file.stat().st_mode)==mode&0o666
+        assert stat.S_IMODE(file.parent.stat().st_mode)==mode

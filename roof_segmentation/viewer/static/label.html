@@ -6,16 +6,24 @@
 <aside class="label-sidebar">
   <div class="section-title">LABELING TOOLS <span class="small-tag">Original pixels</span></div>
   <p class="hint">Click a roof to propose its outline. Review it, then accept. Use polygon tools for precise corrections.</p>
-  <div class="tool-grid" role="group" aria-label="Annotation tools"><button class="tool active" data-tool="assist">Click to segment</button><button class="tool" data-tool="edit">Edit vertices</button><button class="tool" data-tool="roof">Draw roof</button><button class="tool" data-tool="background">Mark background</button><button class="tool" data-tool="ignore">Mark ignore</button><button class="tool" data-tool="pan">Pan image</button></div>
+  <div class="tool-grid" role="group" aria-label="Annotation tools"><button class="tool active" data-tool="assist">Click to segment</button><button class="tool" data-tool="brush">Roof brush / fill holes</button><button class="tool" data-tool="edit">Edit vertices</button><button class="tool" data-tool="roof">Draw roof</button><button class="tool" data-tool="background">Mark background</button><button class="tool" data-tool="ignore">Mark ignore</button><button class="tool" data-tool="pan">Pan image</button></div>
+  <label class="field">Brush diameter (image pixels)<input id="brushSize" type="range" min="2" max="48" step="2" value="8"><output id="brushSizeLabel">8 px</output></label>
   <label class="field">Segmentation assistant<select id="backend"><option value="sam">Segment Anything · CPU</option><option value="grabcut">GrabCut · CPU</option></select></label>
   <p id="backendNote" class="hint"></p>
   <div class="two-fields"><label class="field">Polygon detail (px)<input id="tolerance" type="number" min="0" max="8" step="0.5" value="1.5"></label><label class="field">GrabCut radius (px)<input id="radius" type="number" min="8" max="512" step="8" value="96"></label></div>
   <p class="hint">Left click: include roof. Right click or Shift+click: exclude. Additional clicks refine the current proposal.</p>
+  <div class="section-title">SAM CLICKS <span id="promptCount" class="small-tag">0 / 64</span></div>
+  <div id="promptList" class="prompt-list" aria-label="Segmentation clicks"></div>
+  <div class="proposal-actions"><button id="removePrompt" class="button secondary" disabled>Delete selected click</button><button id="undoPrompt" class="button secondary" disabled>Undo last click</button></div>
+  <button id="retryProposal" class="button secondary wide" disabled>Retry segmentation</button>
   <button id="resetPrompts" class="button secondary wide">New roof / clear clicks</button>
   <div class="divider"></div>
   <div class="section-title">PROPOSAL <span id="candidateCount" class="small-tag">None</span></div>
   <select id="candidate" aria-label="Segmentation candidate" disabled></select>
-  <div class="proposal-actions"><button id="accept" class="button primary" disabled>Accept polygon</button><button id="discard" class="button secondary" disabled>Discard</button></div>
+  <div class="proposal-actions"><button id="accept" class="button primary" disabled>Keep roof &amp; new trial</button><button id="discard" class="button secondary" disabled>Discard</button></div>
+  <button id="restoreTrial" class="button secondary wide" disabled>Restore last good trial</button>
+  <div class="proposal-actions"><button id="saveCompleted" class="button secondary" disabled>Save completed roofs</button><button id="exportCompleted" class="button secondary" disabled>Export completed roofs</button></div>
+  <p class="hint">Keep each roof before starting another. Trials have independent clicks. Partial saves include completed annotations only; the active trial stays editable.</p>
   <p id="proposalNote" class="hint">Proposals are not saved until you accept them.</p>
   <div class="divider"></div>
   <div class="section-title">ANNOTATIONS <span id="polygonCount" class="small-tag">0</span></div>
@@ -23,7 +31,7 @@
   <div class="proposal-actions"><button id="undo" class="button secondary" disabled>Undo</button><button id="delete" class="button secondary" disabled>Delete selected</button></div>
   <button id="removeVertex" class="text-button">Remove selected vertex</button>
   <label class="check reviewed"><input id="reviewed" type="checkbox">Entire patch reviewed: outside roofs is background</label>
-  <p class="hint">Leave unchecked for partial labels. Only roof and background regions you mark become valid; ignore regions always stay excluded. Mark background examples too.</p>
+  <p class="hint">Leave unchecked for partial labels. Manual roof/background regions override automatic invalidity. Only regions you mark become valid; ignore regions always stay excluded. Mark background examples too.</p>
   <div class="divider"></div>
   <label class="field">Saved patches<select id="saved"><option value="">Select a saved annotation…</option></select></label>
   <button id="exportCatalog" class="button secondary wide">Export training catalog</button>
@@ -35,7 +43,11 @@
   <div id="error" class="error" role="alert" hidden></div><div id="notice" class="notice" role="status" hidden></div>
   <div id="busy" class="loading" role="status" hidden><span class="spinner"></span><span id="busyText">Preparing image…</span></div>
   <div class="canvas-toolbar"><div class="tool-hint" id="toolHint">Click a roof to propose a polygon.</div><label class="zoom-control">Zoom <select id="zoom"><option value="fit">Fit</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label><label class="check"><input id="showFill" type="checkbox" checked>Polygon fill</label><button id="finish" class="button secondary" disabled>Finish polygon</button></div>
+  <div class="comparison-toolbar"><label class="field">Compare the same footprint with<select id="referenceSource"><option value="1946">1946 · historical</option><option value="2026">2026 · modern</option></select></label><label class="field">Overlay on reference<select id="outputMode"><option value="polygons">Current polygons / proposal</option><option value="draft">Training mask · current draft</option><option value="saved">Training mask · last saved</option></select></label><label class="check"><input id="showIgnored" type="checkbox">Show ignored pixels</label><button id="refreshOutput" class="button secondary">Refresh output</button></div>
+  <div class="comparison-grid"><section class="annotation-pane"><h2>Labeling image <span id="labelSourceTitle"></span></h2>
   <div id="viewport" class="label-viewport"><div id="scene" class="label-scene"><img id="image" alt="Original patch for manual roof labeling" draggable="false"><svg id="canvas" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Roof polygon editor"></svg></div><div id="empty" class="label-empty">In the dataset workbench, choose a patch and click <strong>Label this patch</strong>. This opens a separate labeling window.</div></div>
+  </section><section class="annotation-pane"><h2>Same-place reference <span id="referenceTitle">1946</span></h2><div id="referenceViewport" class="label-viewport reference-viewport"><div id="referenceScene" class="label-scene"><img id="referenceImage" alt="Reference year at exactly the same geographic footprint" draggable="false"><img id="outputRoof" class="output-overlay" alt="Training roof mask over reference imagery" hidden><img id="outputIgnored" class="output-overlay" alt="Ignored training pixels over reference imagery" hidden><svg id="referenceCanvas" xmlns="http://www.w3.org/2000/svg" aria-label="Manual roof outlines aligned on the reference year"></svg></div><p id="referenceEmpty" class="label-empty">Loading same-place reference…</p></div></section></div>
+  <p id="referenceStatus" class="hint" role="status">The reference is for checking whether buildings existed in the other year. Annotations remain attached to the year you label.</p><p id="outputStatus" class="hint" role="status"></p>
   <div class="label-footer"><span><i class="key roof"></i>Roof <i class="key background"></i>Reviewed background <i class="key ignore"></i>Ignore <i class="key proposal"></i>Unaccepted proposal</span><span id="coordinates">Image pixel coordinates</span></div>
   <p class="hint">Drawing: click vertices and double-click or Enter to finish. Editing: select a polygon, drag vertices; double-click an edge to add a vertex. Delete removes the selected polygon; Escape cancels a draft or proposal. Ctrl/Cmd+Z undoes edits; Ctrl/Cmd+S saves.</p>
   <details class="storage-note"><summary>Storage and training</summary><p id="storagePath"></p><p>Provided images and automatic masks remain untouched. Saving writes manual polygons, a binary roof mask, an independent validity mask, and a training-compatible catalog. Existing dataset splits are retained. Automatic proposals require your review.</p><p id="recipeHint">Save an annotation to export its training recipe.</p></details>
