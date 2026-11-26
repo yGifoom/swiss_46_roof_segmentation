@@ -10,7 +10,9 @@ environ["CUDA_VISIBLE_DEVICES"] = "0,1,2"  # GPU 3 is always off limits
 
 import argparse
 import json
+import os
 import random
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -168,7 +170,10 @@ def main():
         gan_loss = GANLoss(mode=gan_cfg.get("mode", "lsgan")).to(device)
 
     batch_size = int(config.get("batch_size", 8))
-    workers = int(config.get("workers", 0))
+    workers = 0 if args.dry_run else int(config.get("workers", 0))
+    # Avoid Python multiprocessing Unix-socket cleanup errors (.nfs* EBUSY) when TMPDIR is on NFS.
+    if workers > 0 and os.name == "posix" and os.environ.get("TMPDIR", "").startswith("/rcp-scratch") and Path("/tmp").is_dir():
+        tempfile.tempdir = "/tmp"
     drop_last = batch_size > 1 and len(train_data) >= batch_size and not args.dry_run
     train_loader = _make_loader(
         train_data, batch_size, workers, shuffle=not args.dry_run, seed=seed,

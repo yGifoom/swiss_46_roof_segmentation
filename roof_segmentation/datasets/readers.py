@@ -53,6 +53,9 @@ class PillowReader(AssetReader):
     """Prepared PNG/JPEG crops. Large TIFFs should use RasterReader."""
 
     def size(self, asset):
+        if asset.shape is not None:
+            _, _, width, height = _box(asset, asset.shape, None)
+            return height, width
         with Image.open(asset.path) as image:
             _, _, width, height = _box(asset, (image.height, image.width), None)
         return height, width
@@ -65,6 +68,11 @@ class PillowReader(AssetReader):
         return _bands(values, asset)
 
     def valid(self, asset, box=None):
+        # Standard JPEG/PNG files cannot be floating-point mode "F"; when shape
+        # metadata is provided by the manifest, avoid opening thousands of files over NFS.
+        if asset.shape is not None and asset.path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+            _, _, w, h = _box(asset, asset.shape, box)
+            return torch.ones(1, h, w, dtype=torch.bool)
         with Image.open(asset.path) as image:
             _, _, w, h = _box(asset, (image.height, image.width), box)
             floating = image.mode == "F"

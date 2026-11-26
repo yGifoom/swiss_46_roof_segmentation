@@ -26,6 +26,7 @@ class Asset:
     reference: str | None = None  # imagery source to which annotations belong
     ignore_values: tuple[int, ...] = (255,)
     reader: str = "auto"
+    shape: tuple[int, int] | None = None  # optional (height, width) metadata to avoid redundant header opens
 
     @classmethod
     def parse(cls, value, root):
@@ -33,7 +34,7 @@ class Asset:
         data["path"] = resolve_path(data["path"], root)
         if data.get("validity"):
             data["validity"] = resolve_path(data["validity"], root)
-        for name in ("window", "bands", "bounds", "ignore_values"):
+        for name in ("window", "bands", "bounds", "ignore_values", "shape"):
             if data.get(name) is not None:
                 data[name] = tuple(data[name])
         count = data.get("valid_pixels")
@@ -43,6 +44,9 @@ class Asset:
                                    any(type(v) is not int for v in data["window"]) or
                                    min(data["window"][:2]) < 0 or min(data["window"][2:]) <= 0):
             raise ValueError("Asset window must be nonnegative col,row and positive width,height")
+        if data.get("shape") is not None and (len(data["shape"]) != 2 or
+                                              any(type(v) is not int or v <= 0 for v in data["shape"])):
+            raise ValueError("Asset shape must be positive (height, width)")
         if not 0 < data.get("scale", 255.0) < float("inf"):
             raise ValueError("Asset scale must be positive and finite")
         return cls(**data)
@@ -78,19 +82,22 @@ def read_catalog(path, modern_source="modern", automatic_masks="automatic") -> l
     for record in records:
         if "image_path" in record:  # Delivered SWISSIMAGE 20,000 format.
             geo = {"bounds": record.get("bounds_lv95"), "crs": record.get("crs")}
+            shape = (int(record["height"]), int(record["width"])) if "height" in record and "width" in record else None
+            shape_meta = {"shape": shape} if shape is not None else {}
             valid_pixels = record.get("valid_pixels")
-            if valid_pixels is None and "width" in record and "height" in record and "training_ignored_pixels" in record:
-                valid_pixels = max(0, int(record["width"]) * int(record["height"]) - int(record["training_ignored_pixels"]))
+            if valid_pixels is None and shape is not None and "training_ignored_pixels" in record:
+                valid_pixels = max(0, shape[0] * shape[1] - int(record["training_ignored_pixels"]))
             mask_entry = {
                 "path": record.get("label_path") or record["training_label_path"],
                 "valid_pixels": valid_pixels,
                 "reference": modern_source,
                 **geo,
+                **shape_meta,
             }
             if record.get("validity_path"):
                 mask_entry["validity"] = record["validity_path"]
             record = {"id": record["basename"], "split": record["split"], "aligned": True,
-                      "images": {modern_source: {"path": record["image_path"], **geo}},
+                      "images": {modern_source: {"path": record["image_path"], **geo, **shape_meta}},
                       "masks": {automatic_masks: mask_entry}}
         identifier = record["id"]
         split = record["split"]

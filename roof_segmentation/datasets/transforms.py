@@ -27,6 +27,13 @@ def resize(values, size, mode="bilinear"):
 def resize_valid(valid, size, mode="bilinear"):
     # Bilinear/area weights are nonnegative: require all contributing pixels to
     # be valid, rather than supervising a mixture with nodata-filled image data.
+    size = size_pair(size)
+    if tuple(valid.shape[-2:]) == size:
+        return valid.bool()
+    if valid.all():
+        return torch.ones((*valid.shape[:-2], *size), dtype=torch.bool, device=valid.device)
+    if not valid.any():
+        return torch.zeros((*valid.shape[:-2], *size), dtype=torch.bool, device=valid.device)
     return resize(valid.float(), size, mode) >= 1 - 1e-6
 
 

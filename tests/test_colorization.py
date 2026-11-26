@@ -297,7 +297,7 @@ def test_cli_train_resume_and_colorize_catalog(tmp_path, synthetic_color_catalog
     assert seg_ds[0]["mask"].shape == (1, 32, 32)
 
 
-def test_native_jsonl_v3_manifest_without_validity_path(tmp_path):
+def test_native_jsonl_v3_manifest_without_validity_path(tmp_path, monkeypatch):
     rgb = np.full((16, 16, 3), 120, dtype=np.uint8)
     label = np.zeros((16, 16), dtype=np.uint8)
     label[2:6, 2:6] = 2
@@ -317,6 +317,13 @@ def test_native_jsonl_v3_manifest_without_validity_path(tmp_path):
         "training_ignored_pixels": 1,
         "supervision_policy": "roof_supervision_v3_edges",
     }) + "\n")
+    # Colorization indexing must not open JPEG files on disk when width/height are in manifest.
+    real_open = Image.open
+    opened = []
+    def tracked_open(fp, *args, **kwargs):
+        opened.append(Path(fp).name)
+        return real_open(fp, *args, **kwargs)
+    monkeypatch.setattr(Image, "open", tracked_open)
     color_ds = build_dataset({
         "catalog": str(manifest),
         "task": "colorization",
@@ -325,6 +332,8 @@ def test_native_jsonl_v3_manifest_without_validity_path(tmp_path):
         "size": 16,
         "input_transforms": [{"name": "grayscale"}],
     }, split="train")
+    assert opened == []
+    monkeypatch.setattr(Image, "open", real_open)
     assert len(color_ds) == 1
     assert color_ds[0]["input"].shape == (1, 16, 16)
     seg_ds = build_dataset({

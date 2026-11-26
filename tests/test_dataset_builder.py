@@ -380,7 +380,8 @@ def test_provided_dataset_recipes_on_small_real_subset(tmp_path):
             if record["split"] != "train":
                 continue
             for key in ("image_path", "label_path", "validity_path"):
-                record[key] = str(root / record[key])
+                if key in record and record[key]:
+                    record[key] = str(root / record[key])
             records.append(record)
             if len(records) == 16:
                 break

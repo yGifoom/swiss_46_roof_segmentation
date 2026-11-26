@@ -199,7 +199,7 @@ class ExperimentDataset(Dataset):
             if target is not None:
                 _assert_aligned(scene, source, target)
             source_size = reader_for(source).size(source)
-            target_size = reader_for(target).size(target) if target is not None else source_size
+            target_size = source_size if (target is None or target == source) else reader_for(target).size(target)
             if config.patch_size is None:
                 boxes = [None]
             else:
@@ -207,9 +207,9 @@ class ExperimentDataset(Dataset):
                 boxes = ((x, y, w, h) for y in range(0, source_size[0] - h + 1, h)
                          for x in range(0, source_size[1] - w + 1, w))
             for box in boxes:
-                target_box = _mapped_box(box, source_size, target_size)
+                target_box = box if target == source else _mapped_box(box, source_size, target_size)
                 _check_read_size(source_size, box)
-                if target is not None:
+                if target is not None and target != source:
                     _check_read_size(target_size, target_box)
                 # Check annotations before image validity; zero-count metadata
                 # above skips even header access for wholly invalid assets.
@@ -220,12 +220,18 @@ class ExperimentDataset(Dataset):
                     if not valid.any():
                         self.stats["invalid"] += 1
                         continue
+                    input_valid = resize_valid(_valid(source, box), config.size)
+                    valid &= input_valid
+                elif target == source:
+                    input_valid = resize_valid(_valid(source, box), config.size)
+                    valid = input_valid
                 elif target is not None:
                     valid = resize_valid(_valid(target, target_box), config.size)
+                    input_valid = resize_valid(_valid(source, box), config.size)
+                    valid &= input_valid
                 else:
-                    valid = torch.ones(1, *config.size, dtype=torch.bool)
-                input_valid = resize_valid(_valid(source, box), config.size)
-                valid &= input_valid
+                    input_valid = resize_valid(_valid(source, box), config.size)
+                    valid = input_valid
                 if not self._index_valid(input_valid, valid):
                     self.stats["invalid"] += 1
                     continue
