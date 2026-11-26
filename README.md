@@ -520,6 +520,47 @@ modules move to the epoch device, including their registered buffers. Reported
 epoch loss is the valid-pixel-weighted average of batch losses. The engine's
 metrics and model-output contract remain those of binary segmentation.
 
+## Colorization
+
+`roof_segmentation/colorization/` implements modular aerial image colorization
+on top of the dataset builder (`train_colorization.py` and `colorize.py`). It
+consumes `configs/datasets/provided_colorization.json` or any degradation recipe
+exported from the browser dataset workbench (`view_dataset.py`), automatically
+handling both `[0, 1]` and `[-1, 1]` normalized dataset recipes.
+
+- **Generators**: `unet_color` (from-scratch U-Net baseline) and `resnet_unet`
+  (pretrained `torchvision` ResNet18/34/50 encoder + U-Net decoder).
+- **Color spaces**: `lab` (predicts `(a, b)` keeping sharp input luminance `L`,
+  or `(L, a, b)` with `predict_luminance=true` to also correct exposure/noise
+  shifts) and `rgb`.
+- **Losses**: masked `L1` / `Smooth L1`, differentiable masked `SSIM`, optional
+  `VGG16` perceptual loss, and optional conditional `PatchGAN` (Pix2Pix, with
+  `lsgan`/`bce`/`hinge` and warmup `start_epoch`).
+- **Metrics & visuals**: masked `PSNR`, `SSIM`, `ab_mae` (CIE Lab chroma error),
+  and Hasler–Süsstrunk colorfulness, plus validation `[Input | Predicted | Target]`
+  preview grids in `<output>/previews/`.
+
+Ready-to-run experiment configs in `configs/`:
+- `configs/colorization_unet.json`: `unet_color` Lab baseline (`L1 + SSIM`, no GAN)
+- `configs/colorization_resnet34_gan.json`: pretrained ResNet34 U-Net + PatchGAN (`L1 + SSIM + VGG + LSGAN`)
+- `configs/colorization_pix2pix_rgb.json`: classic RGB Pix2Pix ablation
+
+```bash
+# Quick check on one batch (writes nothing):
+python train_colorization.py --config configs/colorization_unet.json --dry-run
+
+# Train using a custom degradation recipe exported from view_dataset.py:
+python train_colorization.py --config configs/colorization_resnet34_gan.json \
+  --dataset-config path/to/my_1946_degradation_recipe.json \
+  --output runs/color-resnet34-1946
+
+# Colorize a 1946 catalog (seamless overlapping tiles) and export a catalog for segmentation:
+python colorize.py --checkpoint runs/color-resnet34-1946/best.pt \
+  --catalog /path/to/manual_annotations/catalog.json --source 1946 \
+  --output runs/colorized_1946 --output-catalog runs/colorized_1946/catalog_colorized.json \
+  --save-comparison
+```
+
 ## Tests
 
 ```bash

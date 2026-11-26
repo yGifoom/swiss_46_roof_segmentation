@@ -1,0 +1,60 @@
+{
+  "dataset": "configs/datasets/provided_colorization.json",
+  "output": "runs/colorization-pix2pix-rgb",
+  "seed": 42,
+  "device": "auto",
+  "amp": true,
+  "epochs": 40,
+  "batch_size": 16,
+  "workers": 4,
+  "color_space": "rgb",
+  "predict_luminance": true,
+  "in_channels": 1,
+  "best_metric": "psnr",
+  "preview_every": 1,
+  "preview_samples": 6,
+  "grad_clip": 1.0,
+  "model": {
+    "name": "unet_color",
+    "kwargs": {
+      "width": 64,
+      "depth": 4,
+      "norm": "batch",
+      "dropout": 0.1
+    }
+  },
+  "loss": {
+    "l1_weight": 50.0,
+    "ssim_weight": 0.0,
+    "perceptual_weight": 0.0,
+    "pixel_loss": "l1"
+  },
+  "gan": {
+    "weight": 1.0,
+    "mode": "lsgan",
+    "start_epoch": 3,
+    "discriminator": {
+      "name": "patchgan",
+      "kwargs": {
+        "width": 64,
+        "layers": 3,
+        "norm": "batch",
+        "spectral_norm": false
+      }
+    },
+    "optimizer": {
+      "lr": 0.0002,
+      "betas": [0.5, 0.999],
+      "weight_decay": 0.0
+    }
+  },
+  "optimizer": {
+    "lr": 0.0002,
+    "betas": [0.5, 0.999],
+    "weight_decay": 0.0
+  },
+  "scheduler": {
+    "name": "cosine",
+    "eta_min": 1e-6
+  }
+}

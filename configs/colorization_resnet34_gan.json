@@ -1,0 +1,61 @@
+{
+  "dataset": "configs/datasets/provided_colorization.json",
+  "output": "runs/colorization-resnet34-gan",
+  "seed": 42,
+  "device": "auto",
+  "amp": true,
+  "epochs": 40,
+  "batch_size": 16,
+  "workers": 4,
+  "color_space": "lab",
+  "predict_luminance": true,
+  "in_channels": 1,
+  "freeze_encoder_epochs": 2,
+  "best_metric": "ssim",
+  "preview_every": 1,
+  "preview_samples": 6,
+  "grad_clip": 1.0,
+  "model": {
+    "name": "resnet_unet",
+    "kwargs": {
+      "backbone": "resnet34",
+      "pretrained": true,
+      "norm": "batch",
+      "dropout": 0.1
+    }
+  },
+  "loss": {
+    "l1_weight": 10.0,
+    "ssim_weight": 1.0,
+    "perceptual_weight": 1.0,
+    "pixel_loss": "l1"
+  },
+  "gan": {
+    "weight": 0.25,
+    "mode": "lsgan",
+    "start_epoch": 4,
+    "discriminator": {
+      "name": "patchgan",
+      "kwargs": {
+        "width": 64,
+        "layers": 3,
+        "norm": "batch",
+        "spectral_norm": true
+      }
+    },
+    "optimizer": {
+      "lr": 0.0002,
+      "betas": [0.5, 0.999],
+      "weight_decay": 0.0
+    }
+  },
+  "optimizer": {
+    "lr": 0.0002,
+    "betas": [0.5, 0.999],
+    "weight_decay": 0.0001
+  },
+  "scheduler": {
+    "name": "cosine",
+    "eta_min": 1e-6
+  }
+}
