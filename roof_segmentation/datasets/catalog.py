@@ -78,11 +78,20 @@ def read_catalog(path, modern_source="modern", automatic_masks="automatic") -> l
     for record in records:
         if "image_path" in record:  # Delivered SWISSIMAGE 20,000 format.
             geo = {"bounds": record.get("bounds_lv95"), "crs": record.get("crs")}
+            valid_pixels = record.get("valid_pixels")
+            if valid_pixels is None and "width" in record and "height" in record and "training_ignored_pixels" in record:
+                valid_pixels = max(0, int(record["width"]) * int(record["height"]) - int(record["training_ignored_pixels"]))
+            mask_entry = {
+                "path": record.get("label_path") or record["training_label_path"],
+                "valid_pixels": valid_pixels,
+                "reference": modern_source,
+                **geo,
+            }
+            if record.get("validity_path"):
+                mask_entry["validity"] = record["validity_path"]
             record = {"id": record["basename"], "split": record["split"], "aligned": True,
                       "images": {modern_source: {"path": record["image_path"], **geo}},
-                      "masks": {automatic_masks: {"path": record["label_path"],
-                          "validity": record["validity_path"], "valid_pixels": record.get("valid_pixels"),
-                          "reference": modern_source, **geo}}}
+                      "masks": {automatic_masks: mask_entry}}
         identifier = record["id"]
         split = record["split"]
         if identifier in seen:

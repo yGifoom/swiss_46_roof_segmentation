@@ -295,3 +295,46 @@ def test_cli_train_resume_and_colorize_catalog(tmp_path, synthetic_color_catalog
     assert len(seg_ds) == 1
     assert seg_ds[0]["input"].shape == (3, 32, 32)
     assert seg_ds[0]["mask"].shape == (1, 32, 32)
+
+
+def test_native_jsonl_v3_manifest_without_validity_path(tmp_path):
+    rgb = np.full((16, 16, 3), 120, dtype=np.uint8)
+    label = np.zeros((16, 16), dtype=np.uint8)
+    label[2:6, 2:6] = 2
+    label[0, 0] = 255
+    Image.fromarray(rgb).save(tmp_path / "img.jpg")
+    Image.fromarray(label).save(tmp_path / "lbl.png")
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps({
+        "basename": "crop_v3",
+        "split": "train",
+        "crs": "EPSG:2056",
+        "bounds_lv95": [2623142.2, 1265705.6, 2623219.0, 1265782.4],
+        "width": 16,
+        "height": 16,
+        "image_path": "img.jpg",
+        "label_path": "lbl.png",
+        "training_ignored_pixels": 1,
+        "supervision_policy": "roof_supervision_v3_edges",
+    }) + "\n")
+    color_ds = build_dataset({
+        "catalog": str(manifest),
+        "task": "colorization",
+        "input_source": "modern",
+        "pairing": "self",
+        "size": 16,
+        "input_transforms": [{"name": "grayscale"}],
+    }, split="train")
+    assert len(color_ds) == 1
+    assert color_ds[0]["input"].shape == (1, 16, 16)
+    seg_ds = build_dataset({
+        "catalog": str(manifest),
+        "task": "segmentation",
+        "input_source": "modern",
+        "mask_sources": ["automatic"],
+        "size": 16,
+        "encoding": "binary",
+        "label_maps": {"automatic": {"0": 0, "1": 1, "2": 1}},
+    }, split="train")
+    assert int(seg_ds[0]["valid"].sum()) == 16 * 16 - 1
+
