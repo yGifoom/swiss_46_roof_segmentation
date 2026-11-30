@@ -21,7 +21,11 @@ def resize(values, size, mode="bilinear"):
     if tuple(values.shape[-2:]) == size:
         return values
     kwargs = {"align_corners": False, "antialias": True} if mode == "bilinear" else {}
-    return F.interpolate(values[None].float(), size=size, mode=mode, **kwargs)[0].to(values.dtype)
+    out = F.interpolate(values[None].float(), size=size, mode=mode, **kwargs)[0].to(values.dtype)
+    # Antialiased bilinear weights can overshoot [0, 1] by ~1e-7 in float32 on pure white/black pixels.
+    if out.is_floating_point() and values.numel() and values.min() >= 0 and values.max() <= 1:
+        out = out.clamp(0.0, 1.0)
+    return out
 
 
 def resize_valid(valid, size, mode="bilinear"):
@@ -150,8 +154,11 @@ class Grayscale(ImageTransform):
 
     def __call__(self, image, valid, generator):
         if image.shape[0] == 3:
+            unit = image.numel() > 0 and image.min() >= 0 and image.max() <= 1
             weights = image.new_tensor([0.299, 0.587, 0.114])[:, None, None]
             image = (image * weights).sum(0, keepdim=True)
+            if unit:
+                image = image.clamp(0.0, 1.0)
         elif image.shape[0] != 1:
             raise ValueError("grayscale requires one or three input bands")
         return image.expand(self.channels, -1, -1).clone(), valid
@@ -203,8 +210,7 @@ class ColorJitter(ImageTransform):
             raise ValueError("Jitter magnitudes must be finite and nonnegative")
 
     def __call__(self, image, valid, generator):
-        if image.min() < 0 or image.max() > 1:
-            raise ValueError("Apply color_jitter before normalize, to values in [0,1]")
+        image = _require_unit_image(image, "color_jitter")
         for operation in torch.randperm(3, generator=generator).tolist():
             amount = self.magnitudes[operation]
             factor = uniform(generator, max(0, 1 - amount), 1 + amount)
@@ -220,8 +226,10 @@ class ColorJitter(ImageTransform):
 
 
 def _require_unit_image(image, name):
-    if not torch.isfinite(image).all() or image.min() < 0 or image.max() > 1:
+    eps = 1e-5
+    if not torch.isfinite(image).all() or image.min() < -eps or image.max() > 1 + eps:
         raise ValueError(f"Apply {name} before normalize, to finite values in [0,1]")
+    return image.clamp(0.0, 1.0)
 
 
 class Brightness(ImageTransform):
@@ -232,7 +240,7 @@ class Brightness(ImageTransform):
         self.factor = factor
 
     def __call__(self, image, valid, generator):
-        _require_unit_image(image, "brightness")
+        image = _require_unit_image(image, "brightness")
         return (image * self.factor).clamp(0, 1), valid
 
 
@@ -244,7 +252,7 @@ class Contrast(ImageTransform):
         self.factor = factor
 
     def __call__(self, image, valid, generator):
-        _require_unit_image(image, "contrast")
+        image = _require_unit_image(image, "contrast")
         if self.factor == 1:
             return image, valid
         luminance, _ = Grayscale()(image, valid, generator)
@@ -260,7 +268,7 @@ class Exposure(ImageTransform):
         self.stops = stops
 
     def __call__(self, image, valid, generator):
-        _require_unit_image(image, "exposure")
+        image = _require_unit_image(image, "exposure")
         return (image * 2 ** self.stops).clamp(0, 1), valid
 
 
@@ -272,7 +280,7 @@ class Gain(ImageTransform):
         self.factor, self.offset = factor, offset
 
     def __call__(self, image, valid, generator):
-        _require_unit_image(image, "gain")
+        image = _require_unit_image(image, "gain")
         return (image * self.factor + self.offset).clamp(0, 1), valid
 
 
@@ -284,7 +292,7 @@ class Gamma(ImageTransform):
         self.gamma = gamma
 
     def __call__(self, image, valid, generator):
-        _require_unit_image(image, "gamma")
+        image = _require_unit_image(image, "gamma")
         return image.pow(self.gamma), valid
 
 

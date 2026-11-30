@@ -57,3 +57,12 @@ def test_contrast_mean_ignores_invalid_pixels():
     result, returned_valid = transform(image, valid, torch.Generator())
     assert torch.allclose(result, torch.full_like(image, .5))
     assert returned_valid is valid
+
+
+def test_grayscale_then_color_jitter_handles_pure_white_float32_rounding():
+    # Antialiased 768->256 bilinear resize overshoots 1.0 by 1 ULP in float32 on pure white pixels.
+    from roof_segmentation.datasets.transforms import resize
+    white = resize(torch.ones((3, 768, 768), dtype=torch.float32), 256)
+    result = apply([{'name': 'grayscale'}, {'name': 'color_jitter', 'brightness': 0.1, 'contrast': 0.1}], white)
+    assert result.shape == (1, 256, 256) and result.min() >= 0.0 and result.max() <= 1.0
+
