@@ -549,16 +549,16 @@ Ready-to-run experiment configs in `configs/`:
 # Quick check on one batch (writes nothing):
 python train_colorization.py --config configs/colorization_unet.json --dry-run
 
-# Train using a custom degradation recipe exported from view_dataset.py:
+# Train on the physically matched 1946-degraded recipe (or export your own from view_dataset.py):
 python train_colorization.py --config configs/colorization_resnet34_gan.json \
-  --dataset-config path/to/my_1946_degradation_recipe.json \
+  --dataset-config configs/datasets/colorization_1946_degraded.json \
   --output runs/color-resnet34-1946
 
-# Colorize a 1946 catalog (seamless overlapping tiles) and export a catalog for segmentation:
+# Colorize 1.0 m/px 1946 tiles at matching 0.30 m/px scale (--input-scale 3.333):
 python colorize.py --checkpoint runs/color-resnet34-1946/best.pt \
-  --catalog /path/to/manual_annotations/catalog.json --source 1946 \
-  --output runs/colorized_1946 --output-catalog runs/colorized_1946/catalog_colorized.json \
-  --save-comparison
+  --input data/lausanne_1946_sample/tiles --recursive \
+  --input-scale 3.333 --tile-size 256 --overlap 64 \
+  --output runs/colorized_1946 --save-comparison
 ```
 
 ## Tests

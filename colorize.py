@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image
+from torch.nn import functional as F
 
 from roof_segmentation.colorization import ColorizationAdapter, build_colorizer, save_preview_grid
 from roof_segmentation.datasets.catalog import read_catalog
@@ -52,6 +53,12 @@ def _tile_positions(total: int, tile: int, stride: int) -> list[int]:
     return positions
 
 
+def _resize_chw(image: torch.Tensor, height: int, width: int) -> torch.Tensor:
+    if image.shape[-2:] == (height, width):
+        return image
+    return F.interpolate(image[None].float(), size=(height, width), mode="bilinear", align_corners=False)[0].clamp(0.0, 1.0)
+
+
 @torch.no_grad()
 def colorize_tensor(
     image_unit: torch.Tensor,
@@ -60,38 +67,52 @@ def colorize_tensor(
     device: torch.device,
     tile_size: int | None = None,
     overlap: int = 64,
+    input_scale: float = 1.0,
+    match_input_size: bool = False,
 ) -> torch.Tensor:
-    """Colorize a single CHW float tensor in [0, 1], using seamless overlapping tiles if larger than tile_size."""
+    """Colorize a single CHW float tensor in [0, 1], with optional physical-scale matching and seamless tiling."""
     if image_unit.ndim != 3:
         raise ValueError(f"Expected CHW tensor, got shape {tuple(image_unit.shape)}")
+    if input_scale <= 0 or not np.isfinite(input_scale):
+        raise ValueError("input_scale must be positive and finite")
+    orig_h, orig_w = image_unit.shape[-2:]
+    if input_scale != 1.0:
+        scaled_h = max(1, int(round(orig_h * input_scale)))
+        scaled_w = max(1, int(round(orig_w * input_scale)))
+        image_unit = _resize_chw(image_unit, scaled_h, scaled_w)
+
     _, height, width = image_unit.shape
     if tile_size is None or (height <= tile_size and width <= tile_size):
         batch = image_unit[None].to(device)
         model_in, L_norm, _ = adapter.prepare_input(batch)
         pred_space = generator(model_in)
-        return adapter.decode_to_rgb(pred_space, L_norm)[0].cpu()
+        result = adapter.decode_to_rgb(pred_space, L_norm)[0].cpu()
+    else:
+        if overlap >= tile_size:
+            raise ValueError("overlap must be smaller than tile_size")
+        stride = tile_size - overlap
+        eff_h = min(tile_size, height)
+        eff_w = min(tile_size, width)
+        ys = _tile_positions(height, eff_h, stride)
+        xs = _tile_positions(width, eff_w, stride)
 
-    if overlap >= tile_size:
-        raise ValueError("overlap must be smaller than tile_size")
-    stride = tile_size - overlap
-    eff_h = min(tile_size, height)
-    eff_w = min(tile_size, width)
-    ys = _tile_positions(height, eff_h, stride)
-    xs = _tile_positions(width, eff_w, stride)
+        accum = torch.zeros((3, height, width), dtype=torch.float32, device=device)
+        weights = torch.zeros((1, height, width), dtype=torch.float32, device=device)
+        window = _feather_window(eff_h, eff_w, device)[0]
 
-    accum = torch.zeros((3, height, width), dtype=torch.float32, device=device)
-    weights = torch.zeros((1, height, width), dtype=torch.float32, device=device)
-    window = _feather_window(eff_h, eff_w, device)[0]
+        for y in ys:
+            for x in xs:
+                patch = image_unit[:, y:y + eff_h, x:x + eff_w][None].to(device)
+                model_in, L_norm, _ = adapter.prepare_input(patch)
+                pred_space = generator(model_in)
+                rgb = adapter.decode_to_rgb(pred_space, L_norm)[0]
+                accum[:, y:y + eff_h, x:x + eff_w] += rgb * window
+                weights[:, y:y + eff_h, x:x + eff_w] += window
+        result = (accum / weights.clamp(min=1e-6)).clamp(0.0, 1.0).cpu()
 
-    for y in ys:
-        for x in xs:
-            patch = image_unit[:, y:y + eff_h, x:x + eff_w][None].to(device)
-            model_in, L_norm, _ = adapter.prepare_input(patch)
-            pred_space = generator(model_in)
-            rgb = adapter.decode_to_rgb(pred_space, L_norm)[0]
-            accum[:, y:y + eff_h, x:x + eff_w] += rgb * window
-            weights[:, y:y + eff_h, x:x + eff_w] += window
-    return (accum / weights.clamp(min=1e-6)).clamp(0.0, 1.0).cpu()
+    if match_input_size and result.shape[-2:] != (orig_h, orig_w):
+        result = _resize_chw(result, orig_h, orig_w)
+    return result
 
 
 def _load_image_unit(path: Path) -> torch.Tensor:
@@ -149,8 +170,14 @@ def main():
     parser.add_argument("--target-source", help="New image source key in exported catalog (default: <source>_colorized)")
     parser.add_argument("--output", type=Path, required=True, help="Output file (for single image) or directory")
     parser.add_argument("--output-catalog", type=Path, help="Path to write updated catalog JSON (catalog mode)")
-    parser.add_argument("--tile-size", type=int, default=512, help="Tile size for seamless sliding-window inference (0 disables tiling)")
+    parser.add_argument("--tile-size", type=int, default=256, help="Tile size for seamless sliding-window inference (0 disables tiling)")
     parser.add_argument("--overlap", type=int, default=64, help="Overlap in pixels between adjacent tiles")
+    parser.add_argument("--input-scale", type=float, default=1.0,
+                        help="Upscale input before inference to match training metres/pixel (e.g. 3.333 for 1.0 m/px 1946 -> 0.30 m/px)")
+    parser.add_argument("--match-input-size", action="store_true",
+                        help="Resize colorized output back to original input pixel dimensions after --input-scale")
+    parser.add_argument("--recursive", action="store_true",
+                        help="Search --input directory recursively (e.g. download_tiles.py tiles/ tree) with unique relative names")
     parser.add_argument("--save-comparison", action="store_true", help="Also save side-by-side [Gray | Colorized] PNGs")
     parser.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:0, ...")
     args = parser.parse_args()
@@ -159,6 +186,8 @@ def main():
         parser.error("Specify exactly one of --input or --catalog")
     if args.tile_size < 0 or (args.tile_size > 0 and args.overlap >= args.tile_size):
         parser.error("tile-size must be >= 0 and overlap must be < tile-size")
+    if not np.isfinite(args.input_scale) or args.input_scale <= 0:
+        parser.error("input-scale must be positive and finite")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else torch.device(args.device)
     generator, adapter, _ = load_colorizer_checkpoint(args.checkpoint, device)
@@ -168,25 +197,35 @@ def main():
         source_path = args.input.expanduser().resolve()
         if source_path.is_file():
             img = _load_image_unit(source_path)
-            rgb = colorize_tensor(img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap)
+            rgb = colorize_tensor(
+                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
+                input_scale=args.input_scale, match_input_size=args.match_input_size,
+            )
             out_file = args.output / f"{source_path.stem}_colorized.png" if args.output.is_dir() else args.output
             _save_rgb_png(out_file, rgb)
             if args.save_comparison:
-                save_preview_grid(out_file.with_name(out_file.stem + "_compare.png"), [img], [rgb])
+                cmp_in = _resize_chw(img, rgb.shape[1], rgb.shape[2])
+                save_preview_grid(out_file.with_name(out_file.stem + "_compare.png"), [cmp_in], [rgb])
             print(f"Saved colorized image to {out_file}")
             return
 
-        files = sorted(p for p in source_path.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+        iterator = source_path.rglob("*") if args.recursive else source_path.iterdir()
+        files = sorted(p for p in iterator if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
         if not files:
             parser.error(f"No supported images found in {source_path}")
         args.output.mkdir(parents=True, exist_ok=True)
         for path in files:
             img = _load_image_unit(path)
-            rgb = colorize_tensor(img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap)
-            out_file = args.output / f"{path.stem}.png"
+            rgb = colorize_tensor(
+                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
+                input_scale=args.input_scale, match_input_size=args.match_input_size,
+            )
+            stem = "_".join(path.relative_to(source_path).with_suffix("").parts) if args.recursive else path.stem
+            out_file = args.output / f"{stem}.png"
             _save_rgb_png(out_file, rgb)
             if args.save_comparison:
-                save_preview_grid(args.output / "comparisons" / f"{path.stem}_compare.png", [img], [rgb])
+                cmp_in = _resize_chw(img, rgb.shape[1], rgb.shape[2])
+                save_preview_grid(args.output / "comparisons" / f"{stem}_compare.png", [cmp_in], [rgb])
         print(f"Colorized {len(files)} images into {args.output}")
         return
 
@@ -202,11 +241,15 @@ def main():
         if asset is not None:
             raw = reader_for(asset).read(asset).float() / asset.scale
             img = raw.clamp(0.0, 1.0)
-            rgb = colorize_tensor(img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap)
+            rgb = colorize_tensor(
+                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
+                input_scale=args.input_scale, match_input_size=args.match_input_size,
+            )
             out_file = (args.output / f"{scene.id}.png").resolve()
             _save_rgb_png(out_file, rgb)
             if args.save_comparison:
-                save_preview_grid(args.output / "comparisons" / f"{scene.id}_compare.png", [img], [rgb])
+                cmp_in = _resize_chw(img, rgb.shape[1], rgb.shape[2])
+                save_preview_grid(args.output / "comparisons" / f"{scene.id}_compare.png", [cmp_in], [rgb])
             new_asset = {"path": str(out_file)}
             if asset.bounds is not None:
                 new_asset["bounds"] = list(asset.bounds)

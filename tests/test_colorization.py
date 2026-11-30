@@ -251,7 +251,7 @@ def test_cli_train_resume_and_colorize_catalog(tmp_path, synthetic_color_catalog
     lines = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines() if line.strip()]
     assert len(lines) == 2 and lines[0]["gan_active"] is False and lines[1]["gan_active"] is True
 
-    # 4. Single-image tiled inference (tile_size=16 on 32x32 image) + comparison image
+    # 4. Single-image scale-matched tiled inference (2x scale -> 64x64, tiled at 32x32) + comparison image
     single_out = tmp_path / "single_rgb.png"
     subprocess.run(
         [
@@ -259,12 +259,33 @@ def test_cli_train_resume_and_colorize_catalog(tmp_path, synthetic_color_catalog
             "--checkpoint", str(run_dir / "best.pt"),
             "--input", str(tmp_path / "s4_1946.png"),
             "--output", str(single_out),
-            "--tile-size", "16", "--overlap", "4", "--save-comparison", "--device", "cpu",
+            "--tile-size", "32", "--overlap", "8", "--input-scale", "2.0", "--save-comparison", "--device", "cpu",
         ],
         capture_output=True, text=True, check=True,
     )
     assert single_out.is_file() and (tmp_path / "single_rgb_compare.png").is_file()
     with Image.open(single_out) as img:
+        assert img.size == (64, 64) and img.mode == "RGB"
+
+    # 4b. Recursive nested tiles directory (like download_tiles.py) preserves unique col_row names
+    nested = tmp_path / "nested_tiles"
+    (nested / "460").mkdir(parents=True)
+    (nested / "461").mkdir(parents=True)
+    Image.open(tmp_path / "s4_1946.png").save(nested / "460" / "769.jpeg")
+    Image.open(tmp_path / "s4_1946.png").save(nested / "461" / "769.jpeg")
+    nested_out = tmp_path / "nested_out"
+    subprocess.run(
+        [
+            sys.executable, str(REPO_ROOT / "colorize.py"),
+            "--checkpoint", str(run_dir / "best.pt"),
+            "--input", str(nested),
+            "--output", str(nested_out),
+            "--recursive", "--input-scale", "2.0", "--match-input-size", "--device", "cpu",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    assert (nested_out / "460_769.png").is_file() and (nested_out / "461_769.png").is_file()
+    with Image.open(nested_out / "460_769.png") as img:
         assert img.size == (32, 32) and img.mode == "RGB"
 
     # 5. Catalog inference -> downstream segmentation dataset loads colorized 1946 directly!

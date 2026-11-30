@@ -83,6 +83,7 @@ def main():
     parser.add_argument("--color-space", choices=("lab", "rgb"), help="Override prediction color space")
     parser.add_argument("--gan-weight", type=float, help="Override adversarial loss weight (0 disables GAN)")
     parser.add_argument("--epochs", type=int, help="Override number of training epochs")
+    parser.add_argument("--device", help="Override device (auto, cpu, cuda, cuda:0, cuda:1, cuda:2)")
     parser.add_argument("--resume", type=Path, help="Resume from a trusted colorization checkpoint")
     parser.add_argument("--dry-run", action="store_true", help="Load one batch, verify shapes/losses, write nothing")
     args = parser.parse_args()
@@ -100,6 +101,8 @@ def main():
         config.setdefault("gan", {})["weight"] = args.gan_weight
     if args.epochs is not None:
         config["epochs"] = args.epochs
+    if args.device:
+        config["device"] = args.device
 
     if not config.get("dataset"):
         parser.error("A colorization dataset config must be supplied via config['dataset'] or --dataset-config")
