@@ -259,7 +259,9 @@ def test_cli_train_resume_and_colorize_catalog(tmp_path, synthetic_color_catalog
             "--checkpoint", str(run_dir / "best.pt"),
             "--input", str(tmp_path / "s4_1946.png"),
             "--output", str(single_out),
-            "--tile-size", "32", "--overlap", "8", "--input-scale", "2.0", "--save-comparison", "--device", "cpu",
+            "--tile-size", "32", "--overlap", "8", "--input-scale", "2.0",
+            "--gamma", "1.4", "--target-mean", "0.45", "--target-std", "0.18",
+            "--save-comparison", "--device", "cpu",
         ],
         capture_output=True, text=True, check=True,
     )

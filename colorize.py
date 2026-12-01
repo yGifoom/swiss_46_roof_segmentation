@@ -59,6 +59,21 @@ def _resize_chw(image: torch.Tensor, height: int, width: int) -> torch.Tensor:
     return F.interpolate(image[None].float(), size=(height, width), mode="bilinear", align_corners=False)[0].clamp(0.0, 1.0)
 
 
+def _align_luminance(image: torch.Tensor, gamma: float = 1.0,
+                     target_mean: float | None = None, target_std: float | None = None) -> torch.Tensor:
+    """Adjust 1946 scan exposure/contrast on the full image before tiled inference."""
+    out = image.float().clamp(0.0, 1.0)
+    if gamma != 1.0:
+        out = out.pow(gamma)
+    if target_mean is not None or target_std is not None:
+        mean = out.mean()
+        std = out.std(unbiased=False).clamp(min=1e-5)
+        new_mean = mean if target_mean is None else float(target_mean)
+        new_std = std if target_std is None else float(target_std)
+        out = ((out - mean) / std * new_std + new_mean).clamp(0.0, 1.0)
+    return out
+
+
 @torch.no_grad()
 def colorize_tensor(
     image_unit: torch.Tensor,
@@ -69,13 +84,19 @@ def colorize_tensor(
     overlap: int = 64,
     input_scale: float = 1.0,
     match_input_size: bool = False,
+    gamma: float = 1.0,
+    target_mean: float | None = None,
+    target_std: float | None = None,
 ) -> torch.Tensor:
-    """Colorize a single CHW float tensor in [0, 1], with optional physical-scale matching and seamless tiling."""
+    """Colorize a single CHW float tensor in [0, 1], with optional tone/scale matching and seamless tiling."""
     if image_unit.ndim != 3:
         raise ValueError(f"Expected CHW tensor, got shape {tuple(image_unit.shape)}")
     if input_scale <= 0 or not np.isfinite(input_scale):
         raise ValueError("input_scale must be positive and finite")
+    if gamma <= 0 or not np.isfinite(gamma):
+        raise ValueError("gamma must be positive and finite")
     orig_h, orig_w = image_unit.shape[-2:]
+    image_unit = _align_luminance(image_unit, gamma=gamma, target_mean=target_mean, target_std=target_std)
     if input_scale != 1.0:
         scaled_h = max(1, int(round(orig_h * input_scale)))
         scaled_w = max(1, int(round(orig_w * input_scale)))
@@ -176,6 +197,12 @@ def main():
                         help="Upscale input before inference to match training metres/pixel (e.g. 3.333 for 1.0 m/px 1946 -> 0.30 m/px)")
     parser.add_argument("--match-input-size", action="store_true",
                         help="Resize colorized output back to original input pixel dimensions after --input-scale")
+    parser.add_argument("--gamma", type=float, default=1.0,
+                        help="Optional gamma tone adjustment before colorization (>1 darkens overexposed 1946 scans)")
+    parser.add_argument("--target-mean", type=float,
+                        help="Optional target luminance mean in [0,1] (e.g. 0.45 to match modern SWISSIMAGE exposure)")
+    parser.add_argument("--target-std", type=float,
+                        help="Optional target luminance std in [0,1] (e.g. 0.18 to match modern SWISSIMAGE contrast)")
     parser.add_argument("--recursive", action="store_true",
                         help="Search --input directory recursively (e.g. download_tiles.py tiles/ tree) with unique relative names")
     parser.add_argument("--save-comparison", action="store_true", help="Also save side-by-side [Gray | Colorized] PNGs")
@@ -188,19 +215,27 @@ def main():
         parser.error("tile-size must be >= 0 and overlap must be < tile-size")
     if not np.isfinite(args.input_scale) or args.input_scale <= 0:
         parser.error("input-scale must be positive and finite")
+    if not np.isfinite(args.gamma) or args.gamma <= 0:
+        parser.error("gamma must be positive and finite")
+    if args.target_mean is not None and not 0.0 < args.target_mean < 1.0:
+        parser.error("target-mean must lie in (0, 1)")
+    if args.target_std is not None and not 0.0 < args.target_std < 1.0:
+        parser.error("target-std must lie in (0, 1)")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else torch.device(args.device)
     generator, adapter, _ = load_colorizer_checkpoint(args.checkpoint, device)
     tile_size = args.tile_size or None
+    infer_kwargs = dict(
+        tile_size=tile_size, overlap=args.overlap, input_scale=args.input_scale,
+        match_input_size=args.match_input_size, gamma=args.gamma,
+        target_mean=args.target_mean, target_std=args.target_std,
+    )
 
     if args.input:
         source_path = args.input.expanduser().resolve()
         if source_path.is_file():
             img = _load_image_unit(source_path)
-            rgb = colorize_tensor(
-                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
-                input_scale=args.input_scale, match_input_size=args.match_input_size,
-            )
+            rgb = colorize_tensor(img, generator, adapter, device, **infer_kwargs)
             out_file = args.output / f"{source_path.stem}_colorized.png" if args.output.is_dir() else args.output
             _save_rgb_png(out_file, rgb)
             if args.save_comparison:
@@ -216,10 +251,7 @@ def main():
         args.output.mkdir(parents=True, exist_ok=True)
         for path in files:
             img = _load_image_unit(path)
-            rgb = colorize_tensor(
-                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
-                input_scale=args.input_scale, match_input_size=args.match_input_size,
-            )
+            rgb = colorize_tensor(img, generator, adapter, device, **infer_kwargs)
             stem = "_".join(path.relative_to(source_path).with_suffix("").parts) if args.recursive else path.stem
             out_file = args.output / f"{stem}.png"
             _save_rgb_png(out_file, rgb)
@@ -241,10 +273,7 @@ def main():
         if asset is not None:
             raw = reader_for(asset).read(asset).float() / asset.scale
             img = raw.clamp(0.0, 1.0)
-            rgb = colorize_tensor(
-                img, generator, adapter, device, tile_size=tile_size, overlap=args.overlap,
-                input_scale=args.input_scale, match_input_size=args.match_input_size,
-            )
+            rgb = colorize_tensor(img, generator, adapter, device, **infer_kwargs)
             out_file = (args.output / f"{scene.id}.png").resolve()
             _save_rgb_png(out_file, rgb)
             if args.save_comparison:
