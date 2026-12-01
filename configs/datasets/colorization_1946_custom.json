@@ -1,0 +1,74 @@
+{
+  "catalog": "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl",
+  "task": "colorization",
+  "input_source": "modern",
+  "target_source": null,
+  "mask_sources": [],
+  "pairing": "self",
+  "size": [
+    256,
+    256
+  ],
+  "patch_size": null,
+  "encoding": "binary",
+  "num_classes": 1,
+  "label_maps": {},
+  "allow_cross_year_masks": false,
+  "missing_sources": "skip",
+  "shared_transforms": [
+    {
+      "name": "flip",
+      "horizontal": 0.5,
+      "vertical": 0.5
+    },
+    {
+      "name": "rotate90"
+    }
+  ],
+  "input_transforms": [
+    {
+      "name": "grayscale"
+    },
+    {
+      "name": "downscale",
+      "factor": 4,
+      "restore_size": false,
+      "mode": "area"
+    },
+    {
+      "name": "gaussian_noise",
+      "std": 0.02,
+      "train_only": false
+    },
+    {
+      "name": "gamma",
+      "gamma": 0.75
+    },
+    {
+      "name": "contrast",
+      "factor": 1.2
+    },
+    {
+      "name": "exposure",
+      "stops": -0.1
+    },
+    {
+      "name": "gain",
+      "factor": 1.05,
+      "offset": 0.06
+    },
+    {
+      "name": "resize",
+      "size": 256
+    },
+    {
+      "name": "color_jitter",
+      "brightness": 0.15,
+      "contrast": 0.15
+    }
+  ],
+  "target_transforms": [],
+  "seed": 42,
+  "modern_source": "modern",
+  "automatic_masks": "automatic"
+}
