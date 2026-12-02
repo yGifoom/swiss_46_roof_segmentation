@@ -559,6 +559,14 @@ python colorize.py --checkpoint runs/color-resnet34-1946/best.pt \
   --input data/lausanne_1946_sample/tiles --recursive \
   --input-scale 3.333 --tile-size 256 --overlap 64 \
   --output runs/colorized_1946 --save-comparison
+
+# Quantitatively fit 2026 -> 1946 film degradation (spectral RGB weights, PSF blur,
+# tone curve, noise) on aligned train-split pairs and export a DatasetConfig recipe:
+python calibrate_1946_recipe.py \
+  --catalog /rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl \
+  --samples 60 --compare-recipe configs/datasets/colorization_1946_custom.json \
+  --output-recipe configs/datasets/colorization_1946_calibrated.json \
+  --report-dir runs/calibration_1946
 ```
 
 ## Tests

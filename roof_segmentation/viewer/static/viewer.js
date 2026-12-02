@@ -3,9 +3,12 @@
 const $ = id => document.getElementById(id);
 const clone = value => JSON.parse(JSON.stringify(value));
 const pipelines = ["input_transforms", "shared_transforms", "target_transforms"];
-const stochastic = new Set(["flip", "rotate90", "random_crop", "color_jitter", "gaussian_noise"]);
+const stochastic = new Set(["flip", "rotate90", "random_crop", "color_jitter", "channel_jitter", "gaussian_noise"]);
 const operations = {
   grayscale: {title: "Grayscale", defaults: {channels: 1}, fields: {channels: ["select", "Channels", [1, 3]]}},
+  film_grayscale: {title: "Film grayscale (RGB weights)", defaults: {weights: [0.15, 0.55, 0.3], channels: 1}, fields: {weights: ["array", "RGB weights (R, G, B)"], channels: ["select", "Channels", [1, 3]]}},
+  channel_jitter: {title: "Channel sensitivity jitter", defaults: {amount: 0.15}, fields: {amount: ["range", "Channel jitter", 0, 0.6, 0.01]}},
+  gaussian_blur: {title: "Gaussian blur (PSF)", defaults: {sigma: 0.8}, fields: {sigma: ["range", "Blur sigma (px)", 0, 4, 0.05]}},
   downscale: {title: "Downscale", defaults: {factor: 2, restore_size: true, mode: "area"}, fields: {factor: ["select", "Scale factor", [2, 4, 8, 16]], restore_size: ["check", "Restore original dimensions"], mode: ["select", "Interpolation", ["area", "bilinear", "nearest"]]}},
   color_jitter: {title: "Color jitter", defaults: {brightness: 0.1, contrast: 0.1, saturation: 0}, fields: {brightness: ["range", "Brightness", 0, 0.8, 0.01], contrast: ["range", "Contrast", 0, 0.8, 0.01], saturation: ["range", "Saturation", 0, 0.8, 0.01]}},
   exposure: {title: "Exposure", defaults: {stops: 0}, fields: {stops: ["range", "Exposure (EV stops)", -4, 4, 0.1]}},
@@ -89,7 +92,7 @@ function loadRecipe(recipe) {
 function renderTransforms() {
   const parent = $("transforms"); parent.replaceChildren();
   const isMask = $("task").value === "segmentation" && state.pipeline === "target_transforms";
-  const names = state.pipeline === "shared_transforms" ? ["flip", "rotate90", "random_crop", "resize"] : ["grayscale", "brightness", "contrast", "exposure", "gain", "gamma", "downscale", "color_jitter", "gaussian_noise", "normalize", "resize"];
+  const names = state.pipeline === "shared_transforms" ? ["flip", "rotate90", "random_crop", "resize"] : ["grayscale", "film_grayscale", "channel_jitter", "gaussian_blur", "brightness", "contrast", "exposure", "gain", "gamma", "downscale", "color_jitter", "gaussian_noise", "normalize", "resize"];
   $("addType").replaceChildren(); names.forEach(name => addOption($("addType"), name, operations[name].title));
   $("addTransform").disabled = isMask; $("addType").disabled = isMask;
   if (isMask) { const hint = document.createElement("p"); hint.className = "no-transforms"; hint.textContent = "Roof masks use shared geometry only. Image operations cannot change class targets."; parent.append(hint); return; }

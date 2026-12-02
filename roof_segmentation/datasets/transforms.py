@@ -164,6 +164,79 @@ class Grayscale(ImageTransform):
         return image.expand(self.channels, -1, -1).clone(), valid
 
 
+class FilmGrayscale(ImageTransform):
+    """Channel-weighted grayscale simulating historical B&W film spectral sensitivity."""
+
+    def __init__(self, weights=(0.299, 0.587, 0.114), channels=1):
+        if channels not in {1, 3}:
+            raise ValueError("FilmGrayscale channels must be 1 or 3")
+        weights = tuple(float(w) for w in weights)
+        if len(weights) != 3 or any(not (0.0 <= w < float("inf")) for w in weights) or sum(weights) <= 0:
+            raise ValueError("FilmGrayscale weights must be three finite nonnegative numbers with positive sum")
+        total = sum(weights)
+        self.weights = tuple(w / total for w in weights)
+        self.channels = channels
+
+    def __call__(self, image, valid, generator):
+        if image.shape[0] == 3:
+            unit = image.numel() > 0 and image.min() >= 0 and image.max() <= 1
+            w = image.new_tensor(self.weights)[:, None, None]
+            image = (image * w).sum(0, keepdim=True)
+            if unit:
+                image = image.clamp(0.0, 1.0)
+        elif image.shape[0] != 1:
+            raise ValueError("film_grayscale requires one or three input bands")
+        return image.expand(self.channels, -1, -1).clone(), valid
+
+
+class ChannelJitter(ImageTransform):
+    """Randomly vary per-channel RGB weights before grayscale to model film-stock variation."""
+    stochastic = True
+
+    def __init__(self, amount=0.15):
+        if not 0.0 <= amount < 1.0:
+            raise ValueError("ChannelJitter amount must lie in [0, 1)")
+        self.amount = float(amount)
+
+    def __call__(self, image, valid, generator):
+        image = _require_unit_image(image, "channel_jitter")
+        if image.shape[0] != 3 or self.amount == 0.0:
+            return image, valid
+        scales = image.new_tensor([
+            uniform(generator, 1.0 - self.amount, 1.0 + self.amount) for _ in range(3)
+        ])
+        scales = scales / scales.mean().clamp(min=1e-6)
+        return (image * scales[:, None, None]).clamp(0.0, 1.0), valid
+
+
+class GaussianBlur(ImageTransform):
+    """Deterministic separable Gaussian blur modelling historical lens/film PSF."""
+
+    def __init__(self, sigma=0.8):
+        if not 0.0 <= sigma <= 16.0:
+            raise ValueError("GaussianBlur sigma must be finite and in [0, 16]")
+        self.sigma = float(sigma)
+
+    def __call__(self, image, valid, generator):
+        if self.sigma == 0.0:
+            return image, valid
+        unit = image.numel() > 0 and image.min() >= 0 and image.max() <= 1
+        radius = max(1, int(round(3.0 * self.sigma)))
+        coords = torch.arange(-radius, radius + 1, device=image.device, dtype=torch.float32)
+        kernel_1d = torch.exp(-0.5 * (coords / self.sigma).pow(2))
+        kernel_1d = kernel_1d / kernel_1d.sum()
+        channels = image.shape[0]
+        kx = kernel_1d.view(1, 1, 1, -1).expand(channels, 1, 1, -1)
+        ky = kernel_1d.view(1, 1, -1, 1).expand(channels, 1, -1, 1)
+        x = F.pad(image[None].float(), (radius, radius, 0, 0), mode="reflect")
+        x = F.conv2d(x, kx, groups=channels)
+        x = F.pad(x, (0, 0, radius, radius), mode="reflect")
+        x = F.conv2d(x, ky, groups=channels)[0].to(image.dtype)
+        if unit:
+            x = x.clamp(0.0, 1.0)
+        return x, valid
+
+
 class Downscale(ImageTransform):
     def __init__(self, factor=4, restore_size=False, mode="area"):
         if type(factor) is not int or factor < 2:
@@ -322,7 +395,9 @@ class Normalize(ImageTransform):
 
 
 SHARED_TRANSFORMS = {"flip": Flip, "rotate90": Rotate90, "resize": SharedResize, "random_crop": RandomCrop}
-IMAGE_TRANSFORMS = {"grayscale": Grayscale, "downscale": Downscale, "resize": ImageResize,
+IMAGE_TRANSFORMS = {"grayscale": Grayscale, "film_grayscale": FilmGrayscale,
+                    "channel_jitter": ChannelJitter, "gaussian_blur": GaussianBlur,
+                    "downscale": Downscale, "resize": ImageResize,
                     "color_jitter": ColorJitter, "brightness": Brightness, "contrast": Contrast,
                     "exposure": Exposure, "gain": Gain, "gamma": Gamma,
                     "gaussian_noise": GaussianNoise, "normalize": Normalize}
