@@ -543,6 +543,8 @@ handling both `[0, 1]` and `[-1, 1]` normalized dataset recipes.
 Ready-to-run experiment configs in `configs/`:
 - `configs/colorization_unet.json`: `unet_color` Lab baseline (`L1 + SSIM`, no GAN)
 - `configs/colorization_resnet34_gan.json`: pretrained ResNet34 U-Net + PatchGAN (`L1 + SSIM + VGG + LSGAN`)
+- `configs/colorization_resnet34_domain_rand.json`: ResNet34 + PatchGAN trained with flight/JPEG/tone/blur domain randomization (`configs/datasets/colorization_1946_domain_rand.json`)
+- `configs/colorization_resnet34_real1946_adapt.json`: Hybrid paired + unpaired real-1946 CycleGAN adaptation (supports `--init-generator` warm-start and `--real-1946-dir`)
 - `configs/colorization_pix2pix_rgb.json`: classic RGB Pix2Pix ablation
 
 ```bash

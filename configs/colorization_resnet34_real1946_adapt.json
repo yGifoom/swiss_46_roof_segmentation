@@ -1,0 +1,85 @@
+{
+  "dataset": "configs/datasets/colorization_1946_domain_rand.json",
+  "output": "runs/colorization-resnet34-real1946-adapt",
+  "seed": 42,
+  "device": "auto",
+  "amp": true,
+  "epochs": 20,
+  "batch_size": 16,
+  "workers": 4,
+  "color_space": "lab",
+  "predict_luminance": true,
+  "in_channels": 1,
+  "freeze_encoder_epochs": 0,
+  "best_metric": "ssim",
+  "preview_every": 1,
+  "preview_samples": 6,
+  "grad_clip": 1.0,
+  "model": {
+    "name": "resnet_unet",
+    "kwargs": {
+      "backbone": "resnet34",
+      "pretrained": true,
+      "norm": "batch",
+      "dropout": 0.1
+    }
+  },
+  "loss": {
+    "l1_weight": 10.0,
+    "ssim_weight": 1.0,
+    "perceptual_weight": 1.0,
+    "pixel_loss": "l1"
+  },
+  "gan": {
+    "weight": 0.25,
+    "mode": "lsgan",
+    "start_epoch": 1,
+    "discriminator": {
+      "name": "patchgan",
+      "kwargs": {
+        "width": 64,
+        "layers": 3,
+        "norm": "batch",
+        "spectral_norm": true
+      }
+    },
+    "optimizer": {
+      "lr": 0.0001,
+      "betas": [0.5, 0.999],
+      "weight_decay": 0.0
+    }
+  },
+  "real_1946": {
+    "dir": "/rcp-scratch/students/giovanni_matteo_emma/data/train_1946_unlabeled/tiles",
+    "input_scale": 3.333,
+    "crops_per_tile": 8,
+    "start_epoch": 2,
+    "lr": 0.0001,
+    "gan_mode": "lsgan",
+    "disc_width": 64,
+    "disc_layers": 3,
+    "real_gan_weight": 0.25,
+    "cycle_real_weight": 5.0,
+    "cycle_modern_weight": 5.0,
+    "struct_weight": 1.0,
+    "f_gan_weight": 0.5,
+    "f_anchor_weight": 2.0,
+    "reverse_gen": {
+      "name": "unet_color",
+      "kwargs": {
+        "width": 32,
+        "depth": 3,
+        "norm": "instance"
+      }
+    }
+  },
+  "optimizer": {
+    "lr": 0.0001,
+    "betas": [0.5, 0.999],
+    "weight_decay": 0.0001
+  },
+  "scheduler": {
+    "name": "cosine",
+    "eta_min": 1e-6
+  }
+}

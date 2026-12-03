@@ -21,14 +21,18 @@ import torch
 from torch.utils.data import DataLoader
 
 from roof_segmentation.colorization import (
+    AdaptationModules,
     COLORIZERS,
     ColorizationAdapter,
     ColorizationLoss,
     GANLoss,
+    Real1946PatchDataset,
     build_colorizer,
     build_discriminator,
     run_colorization_epoch,
+    run_hybrid_colorization_epoch,
     save_colorization_checkpoint,
+    save_real1946_preview,
 )
 from roof_segmentation.datasets import build_dataset, load_dataset_config
 
@@ -84,6 +88,9 @@ def main():
     parser.add_argument("--gan-weight", type=float, help="Override adversarial loss weight (0 disables GAN)")
     parser.add_argument("--epochs", type=int, help="Override number of training epochs")
     parser.add_argument("--device", help="Override device (auto, cpu, cuda, cuda:0, cuda:1, cuda:2)")
+    parser.add_argument("--real-1946-dir", type=Path, help="Directory of unlabeled real 1946 tiles for unpaired CycleGAN adaptation")
+    parser.add_argument("--real-1946-scale", type=float, help="Upscale factor for real 1946 tiles (e.g. 3.333 for 1 m/px -> 0.30 m/px)")
+    parser.add_argument("--init-generator", type=Path, help="Warm-start generator weights from an existing colorization checkpoint")
     parser.add_argument("--resume", type=Path, help="Resume from a trusted colorization checkpoint")
     parser.add_argument("--dry-run", action="store_true", help="Load one batch, verify shapes/losses, write nothing")
     args = parser.parse_args()
@@ -103,6 +110,12 @@ def main():
         config["epochs"] = args.epochs
     if args.device:
         config["device"] = args.device
+    if args.real_1946_dir:
+        config.setdefault("real_1946", {})["dir"] = str(args.real_1946_dir)
+    if args.real_1946_scale is not None:
+        config.setdefault("real_1946", {})["input_scale"] = float(args.real_1946_scale)
+    if args.init_generator and args.resume:
+        parser.error("Use --init-generator or --resume, not both")
 
     if not config.get("dataset"):
         parser.error("A colorization dataset config must be supplied via config['dataset'] or --dataset-config")
@@ -143,12 +156,20 @@ def main():
     config["out_channels"] = adapter.out_channels
 
     model_cfg = config["model"]
+    model_kwargs = dict(model_cfg.get("kwargs", {}))
+    if args.init_generator and "pretrained" in model_kwargs:
+        model_kwargs["pretrained"] = False  # Loading our own trained weights directly.
     generator = build_colorizer(
         model_cfg["name"],
         in_channels=adapter.in_channels,
         out_channels=adapter.out_channels,
-        **model_cfg.get("kwargs", {}),
+        **model_kwargs,
     ).to(device)
+    if args.init_generator:
+        init_ckpt = torch.load(args.init_generator, map_location="cpu", weights_only=False)
+        generator.load_state_dict(init_ckpt["generator"])
+        config["init_generator"] = str(args.init_generator)
+        print(f"Warm-started generator from {args.init_generator}", flush=True)
 
     loss_cfg = config.get("loss", {})
     criterion = ColorizationLoss(
@@ -228,6 +249,72 @@ def main():
     scaler_g = torch.amp.GradScaler("cuda", enabled=amp) if device.type == "cuda" else None
     scaler_d = torch.amp.GradScaler("cuda", enabled=amp) if (device.type == "cuda" and discriminator is not None) else None
 
+    # Optional unpaired real-1946 CycleGAN domain adaptation
+    real_cfg = config.get("real_1946") or {}
+    adapt = None
+    real_train_data = None
+    real_train_loader = None
+    real_val_loader = None
+    adapt_start_epoch = int(real_cfg.get("start_epoch", 2))
+    if real_cfg.get("dir"):
+        crop_h, crop_w = specification.size
+        if crop_h != crop_w:
+            parser.error("Real-1946 adaptation requires square training crops")
+        real_scale = float(real_cfg.get("input_scale", 3.333))
+        crops_per_tile = int(real_cfg.get("crops_per_tile", 8))
+        real_train_data = Real1946PatchDataset(
+            real_cfg["dir"], crop_size=crop_h, input_scale=real_scale,
+            crops_per_tile=crops_per_tile, training=True, seed=seed,
+        )
+        real_val_data = Real1946PatchDataset(
+            real_cfg["dir"], crop_size=crop_h, input_scale=real_scale,
+            crops_per_tile=1, training=False, seed=seed,
+        )
+        real_train_loader = _make_loader(
+            real_train_data, batch_size, workers, shuffle=True, seed=seed + 101,
+            pin_memory=device.type == "cuda", drop_last=batch_size > 1 and len(real_train_data) >= batch_size,
+        )
+        real_val_loader = _make_loader(
+            real_val_data, min(batch_size, max(1, len(real_val_data))), 0,
+            shuffle=False, seed=seed + 102, pin_memory=device.type == "cuda",
+        )
+        rev_cfg = real_cfg.get("reverse_gen", {"name": "unet_color", "kwargs": {"width": 32, "depth": 3, "norm": "instance"}})
+        reverse_gen = build_colorizer(
+            rev_cfg.get("name", "unet_color"),
+            in_channels=3, out_channels=1, **rev_cfg.get("kwargs", {}),
+        ).to(device)
+        disc_rgb = build_discriminator(
+            "patchgan", in_channels=3,
+            width=int(real_cfg.get("disc_width", 64)),
+            layers=int(real_cfg.get("disc_layers", 3)),
+            spectral_norm=True,
+        ).to(device)
+        disc_1946 = build_discriminator(
+            "patchgan", in_channels=1,
+            width=int(real_cfg.get("disc_width", 64)),
+            layers=int(real_cfg.get("disc_layers", 3)),
+            spectral_norm=True,
+        ).to(device)
+        adapt_lr = float(real_cfg.get("lr", opt_g_cfg.get("lr", 2e-4)))
+        adapt = AdaptationModules(
+            reverse_gen=reverse_gen,
+            disc_rgb=disc_rgb,
+            disc_1946=disc_1946,
+            opt_f=torch.optim.AdamW(reverse_gen.parameters(), lr=adapt_lr, betas=(0.5, 0.999)),
+            opt_d_rgb=torch.optim.AdamW(disc_rgb.parameters(), lr=adapt_lr, betas=(0.5, 0.999)),
+            opt_d_1946=torch.optim.AdamW(disc_1946.parameters(), lr=adapt_lr, betas=(0.5, 0.999)),
+            gan_loss=GANLoss(mode=real_cfg.get("gan_mode", "lsgan")).to(device),
+            real_gan_weight=float(real_cfg.get("real_gan_weight", 0.25)),
+            cycle_real_weight=float(real_cfg.get("cycle_real_weight", 5.0)),
+            cycle_modern_weight=float(real_cfg.get("cycle_modern_weight", 5.0)),
+            struct_weight=float(real_cfg.get("struct_weight", 1.0)),
+            f_gan_weight=float(real_cfg.get("f_gan_weight", 0.5)),
+            f_anchor_weight=float(real_cfg.get("f_anchor_weight", 2.0)),
+            scaler_f=torch.amp.GradScaler("cuda", enabled=amp) if device.type == "cuda" else None,
+            scaler_d_rgb=torch.amp.GradScaler("cuda", enabled=amp) if device.type == "cuda" else None,
+            scaler_d_1946=torch.amp.GradScaler("cuda", enabled=amp) if device.type == "cuda" else None,
+        )
+
     start_epoch = 1
     best_score = float("-inf")
     best_metric_name = config.get("best_metric", "psnr")
@@ -244,6 +331,8 @@ def main():
         if discriminator is not None and checkpoint.get("discriminator") is not None:
             discriminator.load_state_dict(checkpoint["discriminator"])
             opt_d.load_state_dict(checkpoint["optimizer_d"])
+        if adapt is not None and checkpoint.get("adaptation") is not None:
+            adapt.load_state_dict(checkpoint["adaptation"])
         if sched_g is not None and checkpoint.get("scheduler_g") is not None:
             sched_g.load_state_dict(checkpoint["scheduler_g"])
         if sched_d is not None and checkpoint.get("scheduler_d") is not None:
@@ -274,43 +363,66 @@ def main():
     preview_samples = int(config.get("preview_samples", 6))
     grad_clip = config.get("grad_clip")
 
+    real_msg = f"real1946={len(real_train_data.paths)} tiles ({len(real_train_data)} crops/ep, start={adapt_start_epoch})" if adapt is not None else "real1946=off"
     print(
         f"Device: {device} (AMP={amp}); model={model_cfg['name']} ({adapter.color_space}, "
         f"in={adapter.in_channels}, out={adapter.out_channels}); "
         f"GAN={'on (w=' + str(gan_weight) + ', start=' + str(gan_start_epoch) + ')' if gan_weight > 0 else 'off'}; "
-        f"train={len(train_data)}, val={len(val_data)}",
+        f"{real_msg}; train={len(train_data)}, val={len(val_data)}",
         flush=True,
     )
 
     for epoch in range(start_epoch, config["epochs"] + 1):
         train_data.set_epoch(epoch)
+        if real_train_data is not None:
+            real_train_data.set_epoch(epoch)
         if hasattr(generator, "set_encoder_trainable") and freeze_encoder_epochs > 0:
             generator.set_encoder_trainable(epoch > freeze_encoder_epochs)
 
         active_gan_weight = gan_weight if epoch >= gan_start_epoch else 0.0
-        train_metrics = run_colorization_epoch(
-            generator,
-            train_loader,
-            device,
-            adapter,
-            criterion,
-            opt_g=opt_g,
-            discriminator=discriminator if active_gan_weight > 0 else None,
-            opt_d=opt_d if active_gan_weight > 0 else None,
-            gan_loss=gan_loss if active_gan_weight > 0 else None,
-            gan_weight=active_gan_weight,
-            amp=amp,
-            scaler_g=scaler_g,
-            scaler_d=scaler_d,
-            grad_clip=grad_clip,
-            input_transforms=train_data.input_pipeline,
-            target_transforms=train_data.target_pipeline,
-        )
-        preview_path = (
-            output / "previews" / f"val_epoch_{epoch:04d}.png"
-            if preview_every > 0 and (epoch % preview_every == 0 or epoch == config["epochs"])
-            else None
-        )
+        if adapt is not None:
+            train_metrics = run_hybrid_colorization_epoch(
+                generator,
+                train_loader,
+                real_train_loader,
+                device,
+                adapter,
+                criterion,
+                opt_g,
+                adapt,
+                adapt_g_active=epoch >= adapt_start_epoch,
+                discriminator=discriminator if active_gan_weight > 0 else None,
+                opt_d=opt_d if active_gan_weight > 0 else None,
+                gan_loss=gan_loss if active_gan_weight > 0 else None,
+                gan_weight=active_gan_weight,
+                amp=amp,
+                scaler_g=scaler_g,
+                scaler_d=scaler_d,
+                grad_clip=grad_clip,
+                input_transforms=train_data.input_pipeline,
+                target_transforms=train_data.target_pipeline,
+            )
+        else:
+            train_metrics = run_colorization_epoch(
+                generator,
+                train_loader,
+                device,
+                adapter,
+                criterion,
+                opt_g=opt_g,
+                discriminator=discriminator if active_gan_weight > 0 else None,
+                opt_d=opt_d if active_gan_weight > 0 else None,
+                gan_loss=gan_loss if active_gan_weight > 0 else None,
+                gan_weight=active_gan_weight,
+                amp=amp,
+                scaler_g=scaler_g,
+                scaler_d=scaler_d,
+                grad_clip=grad_clip,
+                input_transforms=train_data.input_pipeline,
+                target_transforms=train_data.target_pipeline,
+            )
+        do_preview = preview_every > 0 and (epoch % preview_every == 0 or epoch == config["epochs"])
+        preview_path = output / "previews" / f"val_epoch_{epoch:04d}.png" if do_preview else None
         val_metrics = run_colorization_epoch(
             generator,
             val_loader,
@@ -326,6 +438,13 @@ def main():
             preview_path=preview_path,
             preview_samples=preview_samples,
         )
+        real_val_metrics = {}
+        if adapt is not None and real_val_loader is not None and do_preview:
+            real_val_metrics = save_real1946_preview(
+                output / "previews" / f"real1946_epoch_{epoch:04d}.png",
+                generator, adapt.reverse_gen, real_val_loader, device, adapter, max_samples=preview_samples,
+            )
+            val_metrics.update(real_val_metrics)
         if sched_g is not None:
             sched_g.step()
         if sched_d is not None and active_gan_weight > 0:
@@ -334,45 +453,32 @@ def main():
         score = _selection_score(val_metrics, best_metric_name)
         improved = score > best_score
         best_score = max(best_score, score)
-        record = {"epoch": epoch, "gan_active": active_gan_weight > 0, "train": train_metrics, "val": val_metrics}
+        record = {
+            "epoch": epoch,
+            "gan_active": active_gan_weight > 0,
+            "adapt_active": adapt is not None and epoch >= adapt_start_epoch,
+            "train": train_metrics,
+            "val": val_metrics,
+        }
         with (output / "metrics.jsonl").open("a") as handle:
             handle.write(json.dumps(record) + "\n")
 
-        save_colorization_checkpoint(
-            output / "last.pt",
-            generator,
-            opt_g,
-            epoch,
-            best_score,
-            config,
-            (train_loader, val_loader),
-            discriminator=discriminator,
-            opt_d=opt_d,
-            sched_g=sched_g,
-            sched_d=sched_d,
-            scaler_g=scaler_g,
-            scaler_d=scaler_d,
+        ckpt_kwargs = dict(
+            discriminator=discriminator, opt_d=opt_d, sched_g=sched_g, sched_d=sched_d,
+            scaler_g=scaler_g, scaler_d=scaler_d, adaptation=adapt,
         )
+        save_colorization_checkpoint(output / "last.pt", generator, opt_g, epoch, best_score, config, (train_loader, val_loader), **ckpt_kwargs)
         if improved:
-            save_colorization_checkpoint(
-                output / "best.pt",
-                generator,
-                opt_g,
-                epoch,
-                best_score,
-                config,
-                (train_loader, val_loader),
-                discriminator=discriminator,
-                opt_d=opt_d,
-                sched_g=sched_g,
-                sched_d=sched_d,
-                scaler_g=scaler_g,
-                scaler_d=scaler_d,
-            )
+            save_colorization_checkpoint(output / "best.pt", generator, opt_g, epoch, best_score, config, (train_loader, val_loader), **ckpt_kwargs)
 
         gan_str = f" D={train_metrics['loss_d']:.3f}" if active_gan_weight > 0 else ""
+        adapt_str = (
+            f" | real1946 Drgb={train_metrics['loss_d_rgb']:.3f} D46={train_metrics['loss_d_1946']:.3f} "
+            f"cycR={train_metrics['loss_cyc_real']:.3f} cycM={train_metrics['loss_cyc_modern']:.3f}"
+            if adapt is not None else ""
+        )
         print(
-            f"Epoch {epoch}/{config['epochs']} train G={train_metrics['loss_g']:.4f}{gan_str} | "
+            f"Epoch {epoch}/{config['epochs']} train G={train_metrics['loss_g']:.4f}{gan_str}{adapt_str} | "
             f"val PSNR={val_metrics['psnr']:.2f}dB SSIM={val_metrics['ssim']:.4f} "
             f"abMAE={val_metrics['ab_mae']:.2f} color={val_metrics['colorfulness_pred']:.1f}/{val_metrics['colorfulness_target']:.1f}",
             flush=True,

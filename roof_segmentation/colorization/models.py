@@ -216,8 +216,9 @@ class PatchGANDiscriminator(nn.Module):
         blocks.append(maybe_sn(nn.Conv2d(curr, 1, kernel_size=4, stride=1, padding=1)))
         self.net = nn.Sequential(*blocks)
 
-    def forward(self, condition: torch.Tensor, image: torch.Tensor) -> torch.Tensor:
-        return self.net(torch.cat((condition, image), dim=1))
+    def forward(self, condition: torch.Tensor, image: torch.Tensor | None = None) -> torch.Tensor:
+        x = condition if image is None else torch.cat((condition, image), dim=1)
+        return self.net(x)
 
 
 COLORIZERS = {

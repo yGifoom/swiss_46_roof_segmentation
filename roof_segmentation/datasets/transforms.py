@@ -4,7 +4,10 @@ Randomness comes from the caller's torch.Generator, not global worker state.
 Register new transforms in SHARED_TRANSFORMS or IMAGE_TRANSFORMS.
 """
 from abc import ABC, abstractmethod
+import io
 
+import numpy as np
+from PIL import Image
 import torch
 from torch.nn import functional as F
 
@@ -209,6 +212,44 @@ class ChannelJitter(ImageTransform):
         return (image * scales[:, None, None]).clamp(0.0, 1.0), valid
 
 
+def _apply_gaussian_blur(image: torch.Tensor, sigma: float) -> torch.Tensor:
+    if sigma <= 0.0:
+        return image
+    unit = image.numel() > 0 and image.min() >= 0 and image.max() <= 1
+    radius = max(1, int(round(3.0 * sigma)))
+    coords = torch.arange(-radius, radius + 1, device=image.device, dtype=torch.float32)
+    kernel_1d = torch.exp(-0.5 * (coords / sigma).pow(2))
+    kernel_1d = kernel_1d / kernel_1d.sum()
+    channels = image.shape[0]
+    kx = kernel_1d.view(1, 1, 1, -1).expand(channels, 1, 1, -1)
+    ky = kernel_1d.view(1, 1, -1, 1).expand(channels, 1, -1, 1)
+    x = F.pad(image[None].float(), (radius, radius, 0, 0), mode="reflect")
+    x = F.conv2d(x, kx, groups=channels)
+    x = F.pad(x, (0, 0, radius, radius), mode="reflect")
+    x = F.conv2d(x, ky, groups=channels)[0].to(image.dtype)
+    return x.clamp(0.0, 1.0) if unit else x
+
+
+def _apply_jpeg(image: torch.Tensor, quality: int) -> torch.Tensor:
+    image = _require_unit_image(image, "jpeg_compression")
+    channels = image.shape[0]
+    if channels == 1:
+        arr = (image[0].detach().cpu().numpy() * 255.0).round().astype(np.uint8)
+        pil = Image.fromarray(arr, mode="L")
+    elif channels == 3:
+        arr = (image.detach().cpu().permute(1, 2, 0).numpy() * 255.0).round().astype(np.uint8)
+        pil = Image.fromarray(arr, mode="RGB")
+    else:
+        raise ValueError("JPEG compression requires 1 or 3 channels")
+    buf = io.BytesIO()
+    pil.save(buf, format="JPEG", quality=int(quality))
+    buf.seek(0)
+    with Image.open(buf) as decoded:
+        out_arr = np.array(decoded, dtype=np.float32) / 255.0
+    out = torch.from_numpy(out_arr[None] if out_arr.ndim == 2 else out_arr.transpose(2, 0, 1))
+    return out.to(device=image.device, dtype=image.dtype).clamp(0.0, 1.0)
+
+
 class GaussianBlur(ImageTransform):
     """Deterministic separable Gaussian blur modelling historical lens/film PSF."""
 
@@ -218,23 +259,91 @@ class GaussianBlur(ImageTransform):
         self.sigma = float(sigma)
 
     def __call__(self, image, valid, generator):
-        if self.sigma == 0.0:
-            return image, valid
-        unit = image.numel() > 0 and image.min() >= 0 and image.max() <= 1
-        radius = max(1, int(round(3.0 * self.sigma)))
-        coords = torch.arange(-radius, radius + 1, device=image.device, dtype=torch.float32)
-        kernel_1d = torch.exp(-0.5 * (coords / self.sigma).pow(2))
-        kernel_1d = kernel_1d / kernel_1d.sum()
-        channels = image.shape[0]
-        kx = kernel_1d.view(1, 1, 1, -1).expand(channels, 1, 1, -1)
-        ky = kernel_1d.view(1, 1, -1, 1).expand(channels, 1, -1, 1)
-        x = F.pad(image[None].float(), (radius, radius, 0, 0), mode="reflect")
-        x = F.conv2d(x, kx, groups=channels)
-        x = F.pad(x, (0, 0, radius, radius), mode="reflect")
-        x = F.conv2d(x, ky, groups=channels)[0].to(image.dtype)
-        if unit:
-            x = x.clamp(0.0, 1.0)
-        return x, valid
+        return _apply_gaussian_blur(image, self.sigma), valid
+
+
+class RandomBlur(ImageTransform):
+    """Stochastic Gaussian PSF blur for flight/lens-invariant domain randomization."""
+    stochastic = True
+
+    def __init__(self, min_sigma=0.2, max_sigma=1.4):
+        if not (0.0 <= min_sigma <= max_sigma <= 16.0):
+            raise ValueError("RandomBlur requires 0 <= min_sigma <= max_sigma <= 16")
+        self.min_sigma = float(min_sigma)
+        self.max_sigma = float(max_sigma)
+
+    def __call__(self, image, valid, generator):
+        sigma = uniform(generator, self.min_sigma, self.max_sigma)
+        return _apply_gaussian_blur(image, sigma), valid
+
+
+class JpegCompression(ImageTransform):
+    """Deterministic JPEG compression modelling 8x8 DCT blocking artifacts."""
+
+    def __init__(self, quality=65):
+        if type(quality) is not int or not 5 <= quality <= 95:
+            raise ValueError("JpegCompression quality must be an integer in [5, 95]")
+        self.quality = quality
+
+    def __call__(self, image, valid, generator):
+        return _apply_jpeg(image, self.quality), valid
+
+
+class RandomJpeg(ImageTransform):
+    """Stochastic JPEG compression quality for robust WMTS/scanned-tile adaptation."""
+    stochastic = True
+
+    def __init__(self, min_quality=40, max_quality=90):
+        if type(min_quality) is not int or type(max_quality) is not int or not (5 <= min_quality <= max_quality <= 95):
+            raise ValueError("RandomJpeg requires integer qualities 5 <= min_quality <= max_quality <= 95")
+        self.min_quality = min_quality
+        self.max_quality = max_quality
+
+    def __call__(self, image, valid, generator):
+        quality = int(torch.randint(self.min_quality, self.max_quality + 1, (), generator=generator).item())
+        return _apply_jpeg(image, quality), valid
+
+
+class RandomTone(ImageTransform):
+    """Randomized film characteristic curve: clip(gain * x^gamma + offset, 0, 1).
+
+    Covers both hazy rural 1946 flights (low gain, high offset) and high-contrast
+    urban flights (high gain, low offset) without locking to one fixed inverse.
+    """
+    stochastic = True
+
+    def __init__(self, gamma_range=(0.65, 1.15), gain_range=(0.65, 1.15), offset_range=(0.0, 0.28)):
+        def _pair(r, lo, hi, name):
+            vals = tuple(float(v) for v in r)
+            if len(vals) != 2 or not (lo <= vals[0] <= vals[1] <= hi):
+                raise ValueError(f"{name} must be [low, high] within [{lo}, {hi}]")
+            return vals
+
+        self.gamma_range = _pair(gamma_range, 0.1, 8.0, "gamma_range")
+        self.gain_range = _pair(gain_range, 0.1, 4.0, "gain_range")
+        self.offset_range = _pair(offset_range, -0.5, 0.5, "offset_range")
+
+    def __call__(self, image, valid, generator):
+        image = _require_unit_image(image, "random_tone")
+        gamma = uniform(generator, *self.gamma_range)
+        gain = uniform(generator, *self.gain_range)
+        offset = uniform(generator, *self.offset_range)
+        return (image.pow(gamma) * gain + offset).clamp(0.0, 1.0), valid
+
+
+class RandomNoise(ImageTransform):
+    """Stochastic Gaussian film-grain noise with per-sample standard deviation."""
+    stochastic = True
+
+    def __init__(self, min_std=0.01, max_std=0.05):
+        if not (0.0 <= min_std <= max_std < float("inf")):
+            raise ValueError("RandomNoise requires finite 0 <= min_std <= max_std")
+        self.min_std = float(min_std)
+        self.max_std = float(max_std)
+
+    def __call__(self, image, valid, generator):
+        std = uniform(generator, self.min_std, self.max_std)
+        return (image + torch.randn(image.shape, generator=generator, device=image.device, dtype=image.dtype) * std).clamp(0.0, 1.0), valid
 
 
 class Downscale(ImageTransform):
@@ -397,6 +506,9 @@ class Normalize(ImageTransform):
 SHARED_TRANSFORMS = {"flip": Flip, "rotate90": Rotate90, "resize": SharedResize, "random_crop": RandomCrop}
 IMAGE_TRANSFORMS = {"grayscale": Grayscale, "film_grayscale": FilmGrayscale,
                     "channel_jitter": ChannelJitter, "gaussian_blur": GaussianBlur,
+                    "random_blur": RandomBlur, "jpeg_compression": JpegCompression,
+                    "random_jpeg": RandomJpeg, "random_tone": RandomTone,
+                    "random_noise": RandomNoise,
                     "downscale": Downscale, "resize": ImageResize,
                     "color_jitter": ColorJitter, "brightness": Brightness, "contrast": Contrast,
                     "exposure": Exposure, "gain": Gain, "gamma": Gamma,

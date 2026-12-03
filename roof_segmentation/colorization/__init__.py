@@ -1,4 +1,10 @@
 """Modular aerial image colorization models, losses, metrics, and training engine."""
+from .adaptation import (
+    AdaptationModules,
+    run_hybrid_colorization_epoch,
+    save_real1946_preview,
+    structure_consistency_loss,
+)
 from .calibration import (
     CalibratedParams,
     Physical1946Model,
@@ -43,8 +49,10 @@ from .models import (
     build_colorizer,
     build_discriminator,
 )
+from .real_data import Real1946PatchDataset
 
 __all__ = [
+    "AdaptationModules",
     "COLORIZERS",
     "DISCRIMINATORS",
     "CalibratedParams",
@@ -57,6 +65,7 @@ __all__ = [
     "MaskedSmoothL1Loss",
     "PatchGANDiscriminator",
     "Physical1946Model",
+    "Real1946PatchDataset",
     "ResNetUNetColorizer",
     "UNetColorizer",
     "VGGPerceptualLoss",
@@ -76,12 +85,15 @@ __all__ = [
     "radial_psd_loss",
     "rgb_to_luminance",
     "run_colorization_epoch",
+    "run_hybrid_colorization_epoch",
     "save_calibration_comparison",
     "save_colorization_checkpoint",
     "save_preview_grid",
+    "save_real1946_preview",
     "signed_to_unit",
     "srgb_to_lab",
     "ssim_map",
+    "structure_consistency_loss",
     "trimmed_l1_loss",
     "unit_to_signed",
     "wasserstein_1d_loss",

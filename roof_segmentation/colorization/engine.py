@@ -292,8 +292,9 @@ def save_colorization_checkpoint(
     sched_d=None,
     scaler_g=None,
     scaler_d=None,
+    adaptation=None,
 ) -> None:
-    """Atomic checkpoint replacement preserving generator, discriminator, and RNG states."""
+    """Atomic checkpoint replacement preserving generator, discriminator, adaptation, and RNG states."""
     payload = {
         "generator": generator.state_dict(),
         "optimizer_g": opt_g.state_dict(),
@@ -303,6 +304,7 @@ def save_colorization_checkpoint(
         "scheduler_d": sched_d.state_dict() if sched_d is not None else None,
         "scaler_g": scaler_g.state_dict() if scaler_g is not None else None,
         "scaler_d": scaler_d.state_dict() if scaler_d is not None else None,
+        "adaptation": adaptation.state_dict() if adaptation is not None else None,
         "epoch": epoch,
         "best_score": best_score,
         "config": config,
