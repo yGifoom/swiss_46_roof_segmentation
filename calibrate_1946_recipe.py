@@ -237,8 +237,14 @@ def main():
         color_jitter_brightness=args.color_jitter,
         color_jitter_contrast=args.color_jitter,
     )
+    try:
+        catalog_ref = Path(
+            os.path.relpath(args.catalog.expanduser().resolve(), args.output_recipe.expanduser().resolve().parent)
+        ).as_posix()
+    except ValueError:
+        catalog_ref = str(args.catalog.expanduser().resolve())
     recipe = {
-        "catalog": str(args.catalog),
+        "catalog": catalog_ref,
         "task": "colorization",
         "input_source": "modern",
         "pairing": "self",

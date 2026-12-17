@@ -11,6 +11,34 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from roof_segmentation.mask2former_pipeline import Mask2FormerRoofModel, predict_multiscale
+from roof_segmentation.viewer.service import WMSProvider
+
+# Swiss EPSG:2056 WMTS matrix 25 grid (1.0 m/px, 256x256 tiles)
+_WMTS25_ORIGIN_X = 2420000.0
+_WMTS25_ORIGIN_Y = 1350000.0
+_WMTS25_TILE_M = 256.0
+
+
+def _tile_bounds_lv95(col: int, row: int, jgw_path: Path | None = None, size_px: int = 256):
+    if jgw_path is not None and jgw_path.is_file():
+        vals = [float(x) for x in jgw_path.read_text().split()[:6]]
+        px, _, _, py, x0, y0 = vals
+        min_x = x0 - px / 2.0
+        max_y = y0 - py / 2.0
+        return (min_x, max_y + size_px * py, min_x + size_px * px, max_y)
+    left = _WMTS25_ORIGIN_X + col * _WMTS25_TILE_M
+    top = _WMTS25_ORIGIN_Y - row * _WMTS25_TILE_M
+    return (left, top - _WMTS25_TILE_M, left + _WMTS25_TILE_M, top)
+
+
+def _load_or_fetch_rgb(path: Path, provider: WMSProvider, source: str, bounds, size_hw: tuple[int, int]) -> np.ndarray:
+    if path.is_file():
+        return np.array(Image.open(path).convert("RGB"))
+    patch = provider.fetch(source, bounds, size_hw)
+    arr = (patch.image.permute(1, 2, 0).clamp(0, 1).numpy() * 255.0).round().astype(np.uint8)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(arr).save(path, quality=95)
+    return arr
 
 
 def rigid_align_1946_to_2026(p46: np.ndarray, p26: np.ndarray, max_shift: int = 40):
@@ -140,12 +168,14 @@ def parse_args():
     p.add_argument("--ecublens-1946-dir", type=Path, default=Path("data/ecublens_1946_sample/tiles/25"))
     p.add_argument("--cal-dir", type=Path, default=Path("cache_1946_calibration"))
     p.add_argument("--data-root", type=Path, default=Path("data/swissimage_20000"))
+    p.add_argument("--offline", action="store_true", help="Disable automatic swisstopo WMS fallback for missing tiles")
     return p.parse_args()
 
 
 def main():
     args = parse_args()
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    provider = WMSProvider(enabled=not args.offline)
     out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -170,8 +200,11 @@ def main():
         tile_data = {}
 
         for col, row in coords:
-            im46 = np.array(Image.open(dir46 / str(col) / f"{row}.jpeg").convert("RGB"))
-            im26 = np.array(Image.open(img26_dir / f"{site}_25_{col}_{row}_2026.jpg").convert("RGB"))
+            p46_path = dir46 / str(col) / f"{row}.jpeg"
+            p26_path = img26_dir / f"{site}_25_{col}_{row}_2026.jpg"
+            bounds = _tile_bounds_lv95(col, row, p46_path.with_suffix(".jgw"))
+            im46 = _load_or_fetch_rgb(p46_path, provider, "1946", bounds, (256, 256))
+            im26 = _load_or_fetch_rgb(p26_path, provider, "2026", bounds, (768, 768))
 
             # Scale-matched inference for 1946 (1.0 m/px -> 0.30-0.50 m/px) & 2026 (0.33 m/px)
             o46 = predict_multiscale(
@@ -255,50 +288,53 @@ def main():
     # Dataset 2: Nationwide 60 aligned 1946/2026 pairs (cache_1946_calibration)
     cal_dir = args.cal_dir
     data_root = args.data_root
-    manifest_map = {}
-    for line in open(data_root / "manifest.jsonl"):
-        r = json.loads(line)
-        manifest_map[r["basename"]] = r
+    if cal_dir.is_dir() and (data_root / "manifest.jsonl").is_file():
+        manifest_map = {}
+        for line in open(data_root / "manifest.jsonl"):
+            r = json.loads(line)
+            manifest_map[r["basename"]] = r
 
-    nk = nd = nn = ak = ad = an = 0
-    matched_60 = 0
-    for p46_file in sorted(cal_dir.glob("*_256.png")):
-        bn = p46_file.name.replace("_256.png", "")
-        if bn not in manifest_map:
-            continue
-        rec = manifest_map[bn]
-        im46 = np.array(Image.open(p46_file).convert("RGB"))
-        im26 = np.array(Image.open(data_root / rec["image_path"]).convert("RGB"))
-        o46 = predict_multiscale(
-            model, im46, scales=(1.0, 1.5), scale_weights=(0.45, 0.55),
-            base_hw=(512, 512), patch_size=512, overlap=0.5, tta=False, device=device,
-        )
-        o26 = predict_multiscale(
-            model, im26, scales=(1.0, 1.5), scale_weights=(0.45, 0.55),
-            base_hw=(512, 512), patch_size=512, overlap=0.5, tta=False, device=device,
-        )
-        dy, dx = rigid_align_1946_to_2026(o46["roof_prob"], o26["roof_prob"], max_shift=48)
-        p46_al = shift_arr(o46["roof_prob"], dy, dx)
-        res = classify_change(p46_al >= 0.48, o26["roof_prob"] >= 0.50, min_area=100, tol_px=8)
-        nk += res["n_kept"]
-        nd += res["n_demo"]
-        nn += res["n_new"]
-        ak += res["area_kept"]
-        ad += res["area_demo"]
-        an += res["area_new"]
-        matched_60 += 1
+        nk = nd = nn = ak = ad = an = 0
+        matched_60 = 0
+        for p46_file in sorted(cal_dir.glob("*_256.png")):
+            bn = p46_file.name.replace("_256.png", "")
+            if bn not in manifest_map:
+                continue
+            rec = manifest_map[bn]
+            im46 = np.array(Image.open(p46_file).convert("RGB"))
+            im26 = np.array(Image.open(data_root / rec["image_path"]).convert("RGB"))
+            o46 = predict_multiscale(
+                model, im46, scales=(1.0, 1.5), scale_weights=(0.45, 0.55),
+                base_hw=(512, 512), patch_size=512, overlap=0.5, tta=False, device=device,
+            )
+            o26 = predict_multiscale(
+                model, im26, scales=(1.0, 1.5), scale_weights=(0.45, 0.55),
+                base_hw=(512, 512), patch_size=512, overlap=0.5, tta=False, device=device,
+            )
+            dy, dx = rigid_align_1946_to_2026(o46["roof_prob"], o26["roof_prob"], max_shift=48)
+            p46_al = shift_arr(o46["roof_prob"], dy, dx)
+            res = classify_change(p46_al >= 0.48, o26["roof_prob"] >= 0.50, min_area=100, tol_px=8)
+            nk += res["n_kept"]
+            nd += res["n_demo"]
+            nn += res["n_new"]
+            ak += res["area_kept"]
+            ad += res["area_demo"]
+            an += res["area_new"]
+            matched_60 += 1
 
-    summary["nationwide_60_pairs"] = {
-        "tiles": matched_60,
-        "n_1946": nk + nd, "n_kept": nk, "n_demo": nd, "n_new": nn, "n_2026": nk + nn,
-        "kept_pct_bldg": round(100.0 * nk / max(1, nk + nd), 1),
-        "demo_pct_bldg": round(100.0 * nd / max(1, nk + nd), 1),
-        "new_vs_1946_pct_bldg": round(100.0 * nn / max(1, nk + nd), 1),
-        "new_share_2026_pct_bldg": round(100.0 * nn / max(1, nk + nn), 1),
-        "kept_pct_area": round(100.0 * ak / max(1, ak + ad), 1),
-        "demo_pct_area": round(100.0 * ad / max(1, ak + ad), 1),
-        "new_vs_1946_pct_area": round(100.0 * an / max(1, ak + ad), 1),
-    }
+        summary["nationwide_60_pairs"] = {
+            "tiles": matched_60,
+            "n_1946": nk + nd, "n_kept": nk, "n_demo": nd, "n_new": nn, "n_2026": nk + nn,
+            "kept_pct_bldg": round(100.0 * nk / max(1, nk + nd), 1),
+            "demo_pct_bldg": round(100.0 * nd / max(1, nk + nd), 1),
+            "new_vs_1946_pct_bldg": round(100.0 * nn / max(1, nk + nd), 1),
+            "new_share_2026_pct_bldg": round(100.0 * nn / max(1, nk + nn), 1),
+            "kept_pct_area": round(100.0 * ak / max(1, ak + ad), 1),
+            "demo_pct_area": round(100.0 * ad / max(1, ak + ad), 1),
+            "new_vs_1946_pct_area": round(100.0 * an / max(1, ak + ad), 1),
+        }
+    else:
+        print(f"Skipping nationwide 60-pair summary (missing {cal_dir} or {data_root / 'manifest.jsonl'}).", flush=True)
 
     (out_dir / "change_summary.json").write_text(json.dumps(summary, indent=2))
     print("=== SUMMARY ===", flush=True)

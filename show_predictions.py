@@ -50,7 +50,7 @@ def main():
 
     from transformers import Mask2FormerForUniversalSegmentation
 
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     spec = load_dataset_config(args.dataset_config)
     spec.label_maps = {"automatic": {0: 0, 1: 0, 2: 0, args.interior_value: 1}}
     if args.degrade:

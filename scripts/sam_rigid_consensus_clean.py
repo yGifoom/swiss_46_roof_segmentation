@@ -159,7 +159,7 @@ def main():
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    device = torch.device("cuda:0")
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
     # Load Run 1 clean-2026 teacher
     ck = torch.load(args.run1_ckpt, map_location=device, weights_only=False)
@@ -207,7 +207,7 @@ def main():
         R, G, B = im[:, :, 0].astype(np.int16), im[:, :, 1].astype(np.int16), im[:, :, 2].astype(np.int16)
         is_veg = ((2 * G - R - B) > 25) & (G > 45)
 
-        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16):
+        with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
             predictor.set_image(im)
 
         n_cc, cc_map, cc_st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
@@ -229,7 +229,7 @@ def main():
 
             # Multi-positive + negative-ring SAM prompt
             box, pts, plbls = sample_multi_prompts(gt_bool, lb, fg, box_pad=14, n_pos=4, n_neg=6)
-            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16):
+            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
                 masks_p, _, _ = predictor.predict(
                     point_coords=np.array(pts, dtype=np.float32),
                     point_labels=np.array(plbls, dtype=np.int32),
@@ -296,7 +296,7 @@ def main():
             mbox = np.array([max(0, xs.min() - 8), max(0, ys.min() - 8), min(W - 1, xs.max() + 8), min(H - 1, ys.max() + 8)], dtype=np.float32)
             dt_m = cv2.distanceTransform(mm.astype(np.uint8), cv2.DIST_L2, 3)
             py, px = np.unravel_index(int(np.argmax(dt_m)), dt_m.shape)
-            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16):
+            with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=device.type == "cuda"):
                 sm, _, _ = predictor.predict(point_coords=np.array([[px, py]], dtype=np.float32), point_labels=np.array([1], dtype=np.int32), box=mbox, multimask_output=True)
             best_m_iou = max(float((sm[k].astype(bool) & mm).sum()) / max(1.0, float((sm[k].astype(bool) | mm).sum())) for k in range(3))
             if best_m_iou >= 0.65:

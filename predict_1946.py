@@ -91,7 +91,7 @@ def main():
 
     from transformers import Mask2FormerForUniversalSegmentation
 
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Mask2FormerForUniversalSegmentation.from_pretrained(args.model_dir).to(device).eval()
     provider = WMSProvider()
     presets = {p["id"]: p for p in PRESETS if "center" in p}

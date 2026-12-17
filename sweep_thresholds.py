@@ -37,7 +37,7 @@ def main():
 
     from transformers import Mask2FormerForUniversalSegmentation
 
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     spec = load_dataset_config(args.dataset_config)
     spec.label_maps = {"automatic": {0: 0, 1: 0, 2: 0, args.interior_value: 1}}
     if args.degrade:
@@ -47,7 +47,7 @@ def main():
             {"name": "gaussian_noise", "std": 0.03},
         ]
     data = build_dataset(spec, args.split)
-    loader = make_loader(data, args.batch_size, args.workers, seed=42, pin_memory=True)
+    loader = make_loader(data, args.batch_size, args.workers, seed=42, pin_memory=device.type == "cuda")
     model = Mask2FormerForUniversalSegmentation.from_pretrained(args.model_dir).to(device).eval()
 
     combos = [(t, a) for t in args.thresholds for a in args.min_areas]
