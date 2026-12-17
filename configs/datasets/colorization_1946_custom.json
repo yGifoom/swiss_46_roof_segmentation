@@ -1,5 +1,5 @@
 {
-  "catalog": "data/swissimage_20000/manifest.jsonl",
+  "catalog": "../../data/swissimage_20000/manifest.jsonl",
   "task": "colorization",
   "input_source": "modern",
   "target_source": null,

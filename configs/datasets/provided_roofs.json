@@ -1,5 +1,5 @@
 {
-  "catalog": "data/swissimage_20000/manifest.jsonl",
+  "catalog": "../../data/swissimage_20000/manifest.jsonl",
   "task": "segmentation",
   "input_source": "modern",
   "mask_sources": ["automatic"],
