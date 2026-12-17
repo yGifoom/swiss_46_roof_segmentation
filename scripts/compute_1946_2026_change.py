@@ -1,6 +1,4 @@
-import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "1"  # Never GPU 3
-
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -9,7 +7,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-REPO = Path("/rcp-scratch/students/giovanni_matteo_emma/.santanto/swiss_46_roof_segmentation")
+REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from roof_segmentation.mask2former_pipeline import Mask2FormerRoofModel, predict_multiscale
@@ -133,21 +131,34 @@ def render_overlay(bg_rgb: np.ndarray, kept: np.ndarray, demo: np.ndarray, new: 
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def parse_args():
+    p = argparse.ArgumentParser(description="Compute 1946 vs. 2026 roof change maps using a trained Run 3 checkpoint.")
+    p.add_argument("--checkpoint", type=Path, required=True, help="Path to Mask2FormerRoofModel checkpoint (best.pt)")
+    p.add_argument("--output-dir", type=Path, default=Path("runs/change_analysis_1946_2026"))
+    p.add_argument("--img26-dir", type=Path, default=Path("data/change_map_2026"))
+    p.add_argument("--lausanne-1946-dir", type=Path, default=Path("data/lausanne_1946_sample/tiles/25"))
+    p.add_argument("--ecublens-1946-dir", type=Path, default=Path("data/ecublens_1946_sample/tiles/25"))
+    p.add_argument("--cal-dir", type=Path, default=Path("cache_1946_calibration"))
+    p.add_argument("--data-root", type=Path, default=Path("data/swissimage_20000"))
+    return p.parse_args()
+
+
 def main():
-    device = torch.device("cuda:0")
-    out_dir = Path("/rcp-scratch/students/giovanni_matteo_emma/.santanto/runs/change_analysis_1946_2026")
+    args = parse_args()
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    out_dir = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    ck = torch.load("/rcp-scratch/students/giovanni_matteo_emma/.santanto/runs/m2f_ms_perim_v3_clean_ddp/best.pt", map_location=device, weights_only=False)
+    ck = torch.load(args.checkpoint, map_location=device, weights_only=False)
     model = Mask2FormerRoofModel(pretrained_name=ck["args"]["pretrained"]).to(device)
     model.load_state_dict(ck["model"], strict=True)
     model.eval()
 
-    img26_dir = Path("/rcp-scratch/students/giovanni_matteo_emma/.santanto/change_map_2026")
+    img26_dir = args.img26_dir
     site_configs = [
-        ("lausanne", Path("/rcp-scratch/students/giovanni_matteo_emma/data/lausanne_1946_sample/tiles/25"),
+        ("lausanne", args.lausanne_1946_dir,
          [(c, r) for c in range(460, 465) for r in (769, 770)]),
-        ("ecublens", Path("/rcp-scratch/students/giovanni_matteo_emma/data/ecublens_1946_sample/tiles/25"),
+        ("ecublens", args.ecublens_1946_dir,
          [(439, 767), (440, 767), (441, 767), (439, 768)]),
     ]
 
@@ -242,8 +253,8 @@ def main():
     }
 
     # Dataset 2: Nationwide 60 aligned 1946/2026 pairs (cache_1946_calibration)
-    cal_dir = Path("/rcp-scratch/students/giovanni_matteo_emma/cache_1946_calibration")
-    data_root = Path("/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000")
+    cal_dir = args.cal_dir
+    data_root = args.data_root
     manifest_map = {}
     for line in open(data_root / "manifest.jsonl"):
         r = json.loads(line)

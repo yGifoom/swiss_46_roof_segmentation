@@ -44,7 +44,7 @@ def main():
         from roof_segmentation.viewer.service import ViewerService, WMSProvider
 
         if args.catalog is None:
-            root = Path(os.environ.get("ROOF_DATA_ROOT", "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000"))
+            root = Path(os.environ.get("ROOF_DATA_ROOT", "data/swissimage_20000"))
             if (root / "manifest.jsonl").is_file():
                 args.catalog = root / "manifest.jsonl"
         torch.set_num_threads(1)
@@ -57,7 +57,7 @@ def main():
         server.service = service
         print(f"Dataset viewer (via SSH tunnel): http://127.0.0.1:8765/#token={token}", flush=True)
         print(f"Catalog scenes: {len(service.scenes)}. Images load only on demand; no dataset copies are written.", flush=True)
-        ssh_host = os.environ.get("ROOF_SSH_HOST", f"{getpass.getuser()}@dhlabsrv1.epfl.ch")
+        ssh_host = os.environ.get("ROOF_SSH_HOST", f"{getpass.getuser()}@<remote-host>")
         print(f"For remote use: ssh -N -L 8765:127.0.0.1:{server.server_port} {ssh_host}", flush=True)
         server.serve_forever()
     except KeyboardInterrupt:

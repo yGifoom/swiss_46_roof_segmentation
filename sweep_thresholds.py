@@ -1,14 +1,13 @@
 """Evaluate several (score threshold, minimum roof area) combinations in a single pass over a split.
 
 Usage (from the repository root):
-  CUDA_VISIBLE_DEVICES=1 python sweep_thresholds.py --model-dir /.../m2f-run1/best --degrade \
-      --output /.../m2f-run1/sweep_test.json
+  python sweep_thresholds.py --model-dir runs/m2f-run1/best --degrade \
+      --output runs/m2f-run1/sweep_test.json
 """
 import argparse
 import json
 from pathlib import Path
 
-# Importing train_mask2former applies the GPU guard (GPU 3 is off limits) and sets up ~/m2f_pkgs.
 from train_mask2former import MEAN, STD, instances_from_mask
 
 import torch

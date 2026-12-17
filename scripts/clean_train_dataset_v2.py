@@ -9,16 +9,9 @@ Never modifies swissimage_20000/. Writes brand-new cleaned labels + ignore masks
 """
 from __future__ import annotations
 
-import os
-
-_cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-if not _cvd:
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2"
-elif "3" in [g.strip() for g in _cvd.split(",")]:
-    raise RuntimeError(f"GPU 3 is off limits! Refusing to run with CUDA_VISIBLE_DEVICES={_cvd}")
-
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -240,9 +233,9 @@ class SwisstopoNDSMFetcher:
 
 def parse_args():
     p = argparse.ArgumentParser(description="Non-destructive SWISSIMAGE 20,000 train cleaner (Rigid-SAM + Run1 + nDSM)")
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
-    p.add_argument("--run1-ckpt", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/runs/m2f_ms_perim_layer1/best.pt")
-    p.add_argument("--sam-ckpt", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/models/sam_vit_b_01ec64.pth")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
+    p.add_argument("--run1-ckpt", required=True, help="Path to Run 1 teacher checkpoint (best.pt)")
+    p.add_argument("--sam-ckpt", required=True, help="Path to SAM ViT-B checkpoint (sam_vit_b_01ec64.pth)")
     p.add_argument("--output-dir", required=True, help="Fresh output directory (never overwrites swissimage_20000)")
     p.add_argument("--use-ndsm", action="store_true", default=True)
     p.add_argument("--no-ndsm", dest="use_ndsm", action="store_false")

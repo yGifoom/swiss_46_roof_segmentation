@@ -1,19 +1,9 @@
 """Train Mask2FormerRoofModel with multi-scale context randomization, outer-perimeter supervision,
 Layer-1 noise robustness, and native 1-GPU / multi-GPU DDP (torchrun) support.
-
-GPU 3 is strictly off-limits on dhlabsrv1.epfl.ch.
-All outputs and caches must live under /rcp-scratch/students/giovanni_matteo_emma/.santanto/.
 """
 from __future__ import annotations
 
 import os
-
-_cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-if not _cvd:
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2"
-elif "3" in [g.strip() for g in _cvd.split(",")]:
-    raise RuntimeError(f"GPU 3 is off limits! Refusing to run with CUDA_VISIBLE_DEVICES={_cvd}")
-
 import argparse
 import json
 import math
@@ -137,9 +127,9 @@ def save_real1946_preview(
     patch_size: int = 512,
 ):
     tile_paths = [
-        Path("/rcp-scratch/students/giovanni_matteo_emma/data/lausanne_1946_sample/tiles/25/460/769.jpeg"),
-        Path("/rcp-scratch/students/giovanni_matteo_emma/data/lausanne_1946_sample/tiles/25/461/769.jpeg"),
-        Path("/rcp-scratch/students/giovanni_matteo_emma/data/ecublens_1946_sample/tiles/25/439/767.jpeg"),
+        Path("data/lausanne_1946_sample/tiles/25/460/769.jpeg"),
+        Path("data/lausanne_1946_sample/tiles/25/461/769.jpeg"),
+        Path("data/ecublens_1946_sample/tiles/25/439/767.jpeg"),
     ]
     tile_paths = [p for p in tile_paths if p.exists()]
     if not tile_paths:
@@ -187,9 +177,9 @@ def build_optimizer(model: torch.nn.Module, lr: float, weight_decay: float, back
 
 def parse_args():
     p = argparse.ArgumentParser(description="Train multi-scale outer-perimeter noise-robust Mask2Former (1-GPU or DDP)")
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
     p.add_argument("--label-dir-override", default=None, help="Optional cleaned train label directory (auto-loads sibling ignore_masks/)")
-    p.add_argument("--output", required=True, help="Output run directory on /rcp-scratch")
+    p.add_argument("--output", required=True, help="Output run directory")
     p.add_argument("--pretrained", default="facebook/mask2former-swin-tiny-coco-instance")
     p.add_argument("--resume", default=None, help="Optional checkpoint .pt to resume from")
     p.add_argument("--img-size", type=int, default=512)

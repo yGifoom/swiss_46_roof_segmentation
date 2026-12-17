@@ -1,14 +1,6 @@
 """Evaluate Mask2FormerRoofModel with single-scale vs overlapping weighted multi-scale inference."""
 from __future__ import annotations
 
-import os
-
-_cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-if not _cvd:
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2"
-elif "3" in [g.strip() for g in _cvd.split(",")]:
-    raise RuntimeError(f"GPU 3 is off limits! Refusing to run with CUDA_VISIBLE_DEVICES={_cvd}")
-
 import argparse
 import json
 from pathlib import Path
@@ -30,7 +22,7 @@ from roof_segmentation.mask2former_pipeline import (
 def parse_args():
     p = argparse.ArgumentParser(description="Evaluate Mask2FormerRoofModel (single vs overlapping multi-scale)")
     p.add_argument("--checkpoint", required=True)
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
     p.add_argument("--split", default="test", choices=["val", "test"])
     p.add_argument("--degrade-mode", default="1946rand", choices=["1946rand", "clean"])
     p.add_argument("--max-samples", type=int, default=500)

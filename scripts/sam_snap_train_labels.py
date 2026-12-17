@@ -6,16 +6,9 @@ area, vegetation, and RGB edge-gradient improvement guards. Val and test splits 
 """
 from __future__ import annotations
 
-import os
-
-_cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-if not _cvd:
-    os.environ["CUDA_VISIBLE_DEVICES"] = "1"
-elif "3" in [g.strip() for g in _cvd.split(",")]:
-    raise RuntimeError(f"GPU 3 is off limits! Refusing to run with CUDA_VISIBLE_DEVICES={_cvd}")
-
 import argparse
 import json
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -63,8 +56,8 @@ def encode_012(roof_u8: np.ndarray, k5: np.ndarray) -> np.ndarray:
 
 def parse_args():
     p = argparse.ArgumentParser(description="Guarded SAM ViT-B snapping for SWISSIMAGE 20,000 train split")
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
-    p.add_argument("--sam-checkpoint", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/models/sam_vit_b_01ec64.pth")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
+    p.add_argument("--sam-checkpoint", default="models/sam_vit_b_01ec64.pth")
     p.add_argument("--output-dir", required=True, help="Directory to save snapped train label PNGs")
     p.add_argument("--box-pad-px", type=int, default=12, help="Box prompt padding in 0.1m pixels (12px = 1.2m)")
     p.add_argument("--min-iou", type=float, default=0.60)

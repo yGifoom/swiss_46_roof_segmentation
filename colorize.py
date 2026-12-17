@@ -11,9 +11,6 @@ Examples:
   python colorize.py --checkpoint runs/color-unet/best.pt --catalog data/manual_annotations/catalog.json \\
     --source 1946 --output out/colorized_1946/ --output-catalog out/catalog_1946_colorized.json
 """
-from os import environ
-environ["CUDA_VISIBLE_DEVICES"] = "0,1,2"  # GPU 3 is always off limits
-
 import argparse
 import json
 from dataclasses import asdict

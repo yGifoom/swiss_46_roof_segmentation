@@ -9,14 +9,6 @@ Fixes all three SAM/dataset issues simultaneously on crisp 0.1 m/px modern RGB:
 """
 from __future__ import annotations
 
-import os
-
-_cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-if not _cvd:
-    os.environ["CUDA_VISIBLE_DEVICES"] = "2"
-elif "3" in [g.strip() for g in _cvd.split(",")]:
-    raise RuntimeError(f"GPU 3 is off limits! Refusing to run with CUDA_VISIBLE_DEVICES={_cvd}")
-
 import argparse
 import json
 import random
@@ -157,10 +149,10 @@ def find_optimal_rigid_shift(gt_bool: np.ndarray, target_bool: np.ndarray, max_s
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
-    p.add_argument("--run1-ckpt", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/runs/m2f_ms_perim_layer1/best.pt")
-    p.add_argument("--sam-ckpt", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/models/sam_vit_b_01ec64.pth")
-    p.add_argument("--out-dir", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/tmp-santanto/rigid_sam_proto")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
+    p.add_argument("--run1-ckpt", required=True, help="Path to teacher checkpoint (best.pt)")
+    p.add_argument("--sam-ckpt", default="models/sam_vit_b_01ec64.pth")
+    p.add_argument("--out-dir", default="runs/rigid_sam_proto")
     p.add_argument("--num-samples", type=int, default=50)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()

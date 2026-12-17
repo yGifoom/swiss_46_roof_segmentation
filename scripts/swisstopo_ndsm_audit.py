@@ -84,8 +84,8 @@ def read_lv95_mosaic_window(urls: list[str], bounds_lv95: list[float], out_shape
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--manifest", default="/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl")
-    p.add_argument("--out-dir", default="/rcp-scratch/students/giovanni_matteo_emma/.santanto/tmp-santanto/ndsm_proto")
+    p.add_argument("--manifest", default="data/swissimage_20000/manifest.jsonl")
+    p.add_argument("--out-dir", default="runs/ndsm_proto")
     p.add_argument("--num-samples", type=int, default=50)
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()

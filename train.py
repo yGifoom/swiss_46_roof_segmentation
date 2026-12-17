@@ -1,7 +1,4 @@
 """Run from the repository root: python train.py --config configs/baseline.json."""
-from os import environ
-environ["CUDA_VISIBLE_DEVICES"] = "0,1,2" # GPU 3 is always off limits
-
 import argparse
 import json
 import random

@@ -1,16 +1,15 @@
 """Evaluate a trained Mask2Former on a dataset split: pixel IoU/Dice and per-roof (instance) metrics.
 
 Usage (from the repository root):
-  CUDA_VISIBLE_DEVICES=1 python evaluate_mask2former.py --model-dir /.../m2f-run1/best --degrade \
-      --output /.../m2f-run1/eval_test.json
+  python evaluate_mask2former.py --model-dir runs/m2f-run1/best --degrade \
+      --output runs/m2f-run1/eval_test.json
 Quick check that the script works:
-  CUDA_VISIBLE_DEVICES=1 python evaluate_mask2former.py --model-dir /.../m2f-run1/best --max-batches 5
+  python evaluate_mask2former.py --model-dir runs/m2f-run1/best --max-batches 5
 """
 import argparse
 import json
 from pathlib import Path
 
-# Importing train_mask2former applies the GPU guard (GPU 3 is off limits) and sets up ~/m2f_pkgs.
 from train_mask2former import MEAN, STD, instances_from_mask
 
 import torch
@@ -67,7 +66,7 @@ def main():
 
     from transformers import Mask2FormerForUniversalSegmentation
 
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     spec = load_dataset_config(args.dataset_config)
     spec.label_maps = {"automatic": {0: 0, 1: 0, 2: 0, args.interior_value: 1}}
     if args.degrade:

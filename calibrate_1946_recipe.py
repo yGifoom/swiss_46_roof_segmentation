@@ -7,12 +7,12 @@ and calibrated recipes on held-out calibration pairs.
 
 Example:
   python calibrate_1946_recipe.py \\
-    --catalog /rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl \\
+    --catalog data/swissimage_20000/manifest.jsonl \\
     --samples 60 \\
-    --cache-dir /rcp-scratch/students/giovanni_matteo_emma/cache_1946_calibration \\
+    --cache-dir data/cache_1946_calibration \\
     --compare-recipe configs/datasets/colorization_1946_custom.json \\
     --output-recipe configs/datasets/colorization_1946_calibrated.json \\
-    --report-dir /rcp-scratch/students/giovanni_matteo_emma/runs/calibration_1946
+    --report-dir runs/calibration_1946
 """
 import argparse
 import json
@@ -140,7 +140,7 @@ def _maybe_save_diagnostic_plots(report_dir: Path, params, evaluated_tensors: di
 def main():
     parser = argparse.ArgumentParser(description="Quantitatively calibrate 2026->1946 degradation recipe")
     parser.add_argument("--catalog", type=Path,
-                        default=Path(os.environ.get("ROOF_DATA_ROOT", "/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000")) / "manifest.jsonl",
+                        default=Path(os.environ.get("ROOF_DATA_ROOT", "data/swissimage_20000")) / "manifest.jsonl",
                         help="Path to SWISSIMAGE manifest.jsonl or catalog.json (uses train split only)")
     parser.add_argument("--samples", type=int, default=60, help="Number of aligned train scenes to collect (default: 60)")
     parser.add_argument("--size", type=int, default=256, help="Working resolution matching colorizer training (default: 256)")

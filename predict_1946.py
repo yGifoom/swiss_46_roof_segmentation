@@ -4,13 +4,12 @@ Each row of the PNG is one place at one scale:
   1946 photo | 1946 + predicted roofs (red) | today's photo (made grayscale) | today + predicted roofs (red)
 
 Usage (from the repository root):
-  CUDA_VISIBLE_DEVICES=1 python predict_1946.py --model-dir /.../m2f-run1/best \
-      --output /.../m2f-run1/predictions_1946.png
+  python predict_1946.py --model-dir runs/m2f-run1/best \
+      --output runs/m2f-run1/predictions_1946.png
 """
 import argparse
 from pathlib import Path
 
-# Importing train_mask2former applies the GPU guard (GPU 3 is off limits) and sets up ~/m2f_pkgs.
 from train_mask2former import MEAN, STD
 
 import numpy as np

@@ -1,24 +1,10 @@
 """Mask2Former (instance segmentation) for roofs. Run from the repository root.
 
 Quick test:
-  CUDA_VISIBLE_DEVICES=1 python train_mask2former.py --smoke --degrade --output /.../m2f-smoke
+  python train_mask2former.py --smoke --degrade --output runs/m2f-smoke
 Full run:
-  CUDA_VISIBLE_DEVICES=1 python train_mask2former.py --time-budget-min 360 --degrade --output /.../m2f-run1
+  python train_mask2former.py --time-budget-min 360 --degrade --output runs/m2f-run1
 """
-import os
-import sys
-
-# --- GPU 3 is off limits. The GPU must be chosen explicitly via CUDA_VISIBLE_DEVICES. ---
-_visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-if not _visible:
-    sys.exit("Set CUDA_VISIBLE_DEVICES (e.g. CUDA_VISIBLE_DEVICES=1). GPU 3 is off limits.")
-if "3" in [v.strip() for v in _visible.split(",")]:
-    sys.exit("GPU 3 is off limits. Choose 0, 1 or 2.")
-
-# transformers and scipy are installed in a personal folder; append (do not prepend) so that
-# the shared environment's packages (numpy, torch) always take precedence.
-sys.path.append(os.path.expanduser("~/m2f_pkgs"))
-
 import argparse
 import json
 import time
@@ -130,7 +116,7 @@ def main():
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Dataset: only the roof interior is "roof"; the contour becomes background so that
     # neighbouring roofs stay separated and each connected component is one instance.

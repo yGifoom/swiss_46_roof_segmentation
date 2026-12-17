@@ -5,9 +5,6 @@ Example:
     --dataset-config configs/datasets/provided_colorization.json \\
     --output runs/colorization-unet
 """
-from os import environ
-environ["CUDA_VISIBLE_DEVICES"] = "0,1,2"  # GPU 3 is always off limits
-
 import argparse
 import json
 import os

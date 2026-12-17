@@ -1,13 +1,12 @@
 """Save a PNG comparing, for a few images: input | true roofs (green outlines) | predicted roofs (red outlines).
 
 Usage (from the repository root):
-  CUDA_VISIBLE_DEVICES=1 python show_predictions.py --model-dir /.../m2f-run1/best --degrade --n 6 \
-      --output /.../m2f-run1/predictions_test.png
+  python show_predictions.py --model-dir runs/m2f-run1/best --degrade --n 6 \
+      --output runs/m2f-run1/predictions_test.png
 """
 import argparse
 from pathlib import Path
 
-# Importing train_mask2former applies the GPU guard (GPU 3 is off limits) and sets up ~/m2f_pkgs.
 from train_mask2former import MEAN, STD, instances_from_mask
 
 import numpy as np

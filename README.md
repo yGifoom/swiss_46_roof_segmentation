@@ -1,8 +1,179 @@
-# Swiss roof segmentation
+# When did the Buildings go? — Finding Roofs in 1946 Aerial Photographs
 
-PyTorch scaffolding with modular datasets for roof segmentation, colorization,
-and super-resolution. The root `train.py` implements binary segmentation training;
-GAN and super-resolution trainers can consume the same dataset interface.
+EPFL CS-433 Machine Learning (ML4Science) project in collaboration with the **Digital Humanities Laboratory (DHLAB / Time Machine Unit)**, EPFL.
+**Authors:** Emma Meregalli, Matteo Burzio, Giovanni Santantonio.
+**Supervisors:** Prof. Isabella Di Lenardo & Rémi Petitpierre.
+
+This repository contains the complete, reproducible codebase for detecting individual building roofs in unlabeled 1946 Swiss aerial imagery (`1 m/px`, orthochromatic grayscale) and comparing them with modern 2021–2025 orthophotos (`SWISSIMAGE`, `0.1 m/px`). It implements:
+1. **Physics-calibrated 1946 degradation** fitted on aligned modern/1946 pairs (`calibrate_1946_recipe.py`),
+2. **Historical image colorization & restoration** via ResNet34 U-Net + PatchGAN and physics-anchored CycleGAN adaptation (`train_colorization.py`, `colorize.py`),
+3. **Mask2Former roof instance segmentation** comparing clean vs. degraded training (Models A & B: `train_mask2former.py`, `evaluate_mask2former.py`),
+4. **Non-destructive SAM + swisstopo LiDAR label cleaning** (`scripts/clean_train_dataset_v2.py`) and a **multi-scale 512×512 Mask2Former with a full-resolution perimeter head** (`train_m2f.py`, `eval_m2f.py`), and
+5. **1946–2026 building change analysis** on real historical scans (`scripts/compute_1946_2026_change.py`).
+
+---
+
+## Repository structure
+
+| Path | Purpose |
+| --- | --- |
+| `calibrate_1946_recipe.py` | Fits the 7-parameter 2026→1946 film degradation model on aligned pairs via swisstopo WMS |
+| `train_colorization.py`, `colorize.py` | Paired Pix2Pix-style + unpaired physics-anchored CycleGAN colorizer training (Runs 1–5) and Hann-blended inference |
+| `train_mask2former.py`, `evaluate_mask2former.py` | Models A (clean) & B (1946 recipe) Mask2Former instance segmentation training and evaluation |
+| `sweep_thresholds.py`, `predict_1946.py`, `show_predictions.py` | Validation threshold sweep and qualitative visualization for Models A & B |
+| `train_m2f.py`, `eval_m2f.py` | Final 512×512 multi-scale Mask2Former + perimeter head (1-GPU or 2-GPU DDP via `torchrun`) |
+| `train.py` | Clean baseline U-Net / UNetBN binary segmentation trainer |
+| `download_tiles.py` | Automatic swisstopo WMS downloader for 1946 / modern aerial tiles |
+| `scripts/clean_train_dataset_v2.py` | Non-destructive Rigid-SAM + Run 1 + swisstopo LiDAR (nDSM) training label cleaner |
+| `scripts/run3_ddp_gpu02.sh` | End-to-end 2-GPU DDP training + evaluation script for the final model (Run 3) |
+| `scripts/compute_1946_2026_change.py` | Real 1946 vs. 2026 building persistence/demolition/new-construction analysis |
+| `configs/` | JSON configs for colorization (`colorization_*.json`), baselines, and dataset recipes (`configs/datasets/`) |
+| `roof_segmentation/` | Core package (`datasets/`, `colorization/`, `mask2former_pipeline/`, `models/`, `losses/`, `viewer/`) |
+| `tests/` | Automated pytest suite covering datasets, calibration, colorization, domain adaptation, and Mask2Former |
+
+---
+
+## Installation & environment
+
+Tested with Python 3.12 and PyTorch 2.x (CUDA). From the repository root:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+# Optional: for SAM+LiDAR label cleaning (scripts/clean_train_dataset_v2.py)
+pip install -r requirements-labeling.txt
+# Optional: for running the test suite
+pip install -r requirements-dev.txt
+```
+
+Verify the installation by running the unit tests (does not require external data or GPUs):
+```bash
+pytest -q
+```
+
+---
+
+## Data & pre-trained checkpoints
+
+- **Modern dataset (`swissimage_20000`, >100 MB GitHub limit):** 20,000 RGB tiles (`768×768`, `0.1 m/px`, SWISSIMAGE 2021–2025) with automatic 3-class roof masks (`supervision_v3_edges`: 0=background, 1=contour, 2=interior) and fixed `13,334 / 3,333 / 3,333` train/val/test split in `manifest.jsonl`. Place the dataset under `data/swissimage_20000/` (matching the default paths in `configs/datasets/`), or pass `--manifest` / update the `"catalog"` field in your JSON recipe.
+- **Real 1946 aerial imagery & LiDAR (downloaded automatically):** Fetched directly from public Federal Office of Topography **swisstopo** open services (`ch.swisstopo.swissimage-product_1946`, `ch.swisstopo.swisssurface3d-raster`, `ch.swisstopo.swissalti3d`):
+  - `calibrate_1946_recipe.py` automatically downloads and caches the 60 aligned 1946 footprints.
+  - `download_tiles.py` downloads unlabeled real 1946 tiles (e.g., Bern/Morges for Run 5 adaptation; Lausanne/Ecublens for unseen visual testing).
+  - `scripts/clean_train_dataset_v2.py` automatically queries swisstopo LiDAR nDSM (`swissSURFACE3D - swissALTI3D`).
+- **Pre-trained checkpoints (>100 MB each, excluded from Git):**
+  - **Public download (EPFL SWITCHdrive):** [https://drive.switch.ch/index.php/s/RkadPwjZ7GkLXdy](https://drive.switch.ch/index.php/s/RkadPwjZ7GkLXdy)
+    - `colorizer_run5_last.pt` — final colorizer generator (Run 5, Epoch 25)
+    - `m2f_run3_best.pt` — final 512×512 multi-scale Mask2Former + perimeter head (Run 3)
+    - `model_A_m2f_clean/` and `model_B_m2f_1946rand/` — Models A & B (`Mask2Former` instance segmentation)
+  - **SAM ViT-B checkpoint (for label cleaning only):** download `sam_vit_b_01ec64.pth` from the [official Meta Segment Anything repository](https://github.com/facebookresearch/segment-anything#model-checkpoints).
+
+---
+
+## Reproducing the report results
+
+All commands below assume execution from the repository root with `swissimage_20000` at `data/swissimage_20000/manifest.jsonl` (adjust paths as needed).
+
+### 1. Physics calibration of the 1946 degradation recipe (Section III-A, Table I)
+```bash
+python calibrate_1946_recipe.py \
+  --catalog data/swissimage_20000/manifest.jsonl \
+  --samples 60 --seed 42 \
+  --cache-dir cache_1946_calibration \
+  --compare-recipe configs/datasets/colorization_1946_custom.json \
+  --output-recipe configs/datasets/colorization_1946_calibrated.json \
+  --report-dir runs/calibration_1946
+```
+
+### 2. Historical image colorization (Section III-B, Table V, Fig. 4)
+```bash
+# Pre-training (Run 4, calibrated orthochromatic recipe, 40 epochs)
+python train_colorization.py \
+  --config configs/colorization_resnet34_gan.json \
+  --dataset-config configs/datasets/colorization_1946_calibrated.json \
+  --output runs/color_run4_calibrated
+
+# Download unlabeled real 1946 tiles (e.g. Lausanne unseen test sample)
+python download_tiles.py --bbox 2537500 1152000 2538800 1153000 \
+  --output data/lausanne_1946_sample --max-tiles 10
+
+# Unpaired real-1946 adaptation (Run 5, warm-started from Run 4 best.pt, 25 epochs)
+python train_colorization.py \
+  --config configs/colorization_resnet34_real1946_adapt.json \
+  --init-generator runs/color_run4_calibrated/best.pt \
+  --real-1946-dir data/train_1946_unlabeled/tiles \
+  --epochs 25 \
+  --output runs/color_run5_adapt
+
+# Inference on unseen 1 m/px 1946 tiles (uses final Epoch 25 last.pt, 3.333x -> 0.3 m/px)
+python colorize.py \
+  --checkpoint runs/color_run5_adapt/last.pt \
+  --input data/lausanne_1946_sample/tiles --recursive \
+  --input-scale 3.333 --tile-size 256 --overlap 64 \
+  --output runs/colorized_lausanne --save-comparison
+```
+
+### 3. Instance segmentation — Models A & B (Section III-C, Table II)
+```bash
+# Warm-up (23 epochs, simple degradation), then 120 min fine-tuning for Model A (clean) and Model B (1946 recipe)
+python train_mask2former.py \
+  --dataset-config configs/datasets/provided_roofs.json \
+  --model-name <warmup_checkpoint> --lr 5e-5 --time-budget-min 120 --seed 42 \
+  --output runs/m2f-clean
+
+python train_mask2former.py \
+  --dataset-config configs/datasets/roofs_1946_domain_rand.json \
+  --model-name <warmup_checkpoint> --lr 5e-5 --time-budget-min 120 --seed 42 \
+  --output runs/m2f-1946rand
+
+# Threshold sweep on validation & test evaluation (threshold 0.9)
+python evaluate_mask2former.py \
+  --model-dir runs/m2f-1946rand/best \
+  --dataset-config configs/datasets/roofs_1946_domain_rand.json \
+  --split test --score-thr 0.9 --output runs/m2f-1946rand/eval_test_1946rand.json
+```
+
+### 4. Label cleaning & final 512×512 segmentation model — Run 3 (Sections III-D–E, Table III)
+```bash
+# (a) Train Run 1 teacher on uncleaned labels, then clean all 13,334 training tiles (non-destructive)
+python scripts/clean_train_dataset_v2.py \
+  --manifest data/swissimage_20000/manifest.jsonl \
+  --run1-ckpt runs/m2f_run1/best.pt \
+  --sam-ckpt checkpoints/sam_vit_b_01ec64.pth \
+  --output-dir data/cleaned_train_labels_v2 --use-ndsm
+
+# (b) Train final Run 3 on 2 GPUs (DDP) with cleaned labels + ignore masks (or use scripts/run3_ddp_gpu02.sh)
+torchrun --standalone --nproc_per_node=2 train_m2f.py \
+  --manifest data/swissimage_20000/manifest.jsonl \
+  --label-dir-override data/cleaned_train_labels_v2/labels \
+  --output runs/m2f_run3 --img-size 512 --batch-size 8 --grad-accum 1 \
+  --epochs 20 --lr 1e-4 --degrade-mode mixed --clean-prob 0.15 \
+  --instance-mode merged --seed 42
+
+# (c) Multi-scale test evaluation (1,000 tiles: 1946rand and clean)
+python eval_m2f.py \
+  --checkpoint runs/m2f_run3/best.pt --manifest data/swissimage_20000/manifest.jsonl \
+  --split test --degrade-mode 1946rand --max-samples 1000 \
+  --scales 1.0 1.5 --scale-weights 0.55 0.45 --overlap 0.5 --seed 42 \
+  --output-json runs/m2f_run3/eval_test_1946rand.json
+
+python eval_m2f.py \
+  --checkpoint runs/m2f_run3/best.pt --manifest data/swissimage_20000/manifest.jsonl \
+  --split test --degrade-mode clean --max-samples 1000 \
+  --scales 1.0 1.5 --scale-weights 0.55 0.45 --overlap 0.5 --seed 42 \
+  --output-json runs/m2f_run3/eval_test_clean.json
+
+# (d) Real 1946 vs. 2026 building change analysis (Lausanne, Ecublens, and 60 nationwide pairs)
+python scripts/compute_1946_2026_change.py \
+  --checkpoint runs/m2f_run3/best.pt --data-root data/swissimage_20000 \
+  --cal-dir cache_1946_calibration --output-dir runs/change_analysis_1946_2026
+```
+
+---
+
+## Detailed developer documentation
+
+Below is the lower-level reference for the modular dataset constructor, data downloading, manual annotation workbench, and colorization options.
 
 ## Modular dataset constructor
 
@@ -240,101 +411,12 @@ well as TIFFs through Rasterio. For these 256-pixel images, set `patch_size` to
 into larger scenes before using 256-pixel patches. For final evaluation, use
 geographically separate regions.
 
-## Setup later, on the cluster
+## Dataset format & label details
 
-### EPFL dhlabsrv1 setup
-
-Everyone uses the existing team environment and SAM checkpoint under
-`/rcp-scratch/students/giovanni_matteo_emma/.santanto/`. From your own repository
-clone on the server, activate it with:
-
-```bash
-source scripts/use_shared_environment.sh
-python view_dataset.py --port 0
-# Or run training from this same activated environment:
-python train.py --config configs/baseline.json \
-  --dataset-config configs/datasets/provided_roofs.json --output runs/my-experiment
-```
-
-The activation script installs nothing and does not change permissions or startup
-files. It selects the shared Python environment, SAM checkpoint and annotation
-catalog. Temporary files and compiler/download caches get per-user subdirectories
-inside `.santanto`; they do not consume home storage. Each person should start a
-viewer on a free server port (`--port 0`) and use their printed SSH tunnel command;
-the command uses their own server login. All viewers save manual work in
-`.santanto/manual_annotations`, with a shared writer lock and revision checks.
-New annotation files/directories inherit that folder's sharing permissions, so
-one person's restrictive umask does not prevent the next person saving labels.
-
-A copy of the activation script is also available on the server before these
-changes are pushed:
-
-```bash
-source /rcp-scratch/students/giovanni_matteo_emma/.santanto/setup/use_shared_environment.sh
-```
-
-`bash scripts/setup_epfl_environment.sh` now verifies/activates this existing
-shared setup in its subprocess and prints the source command above. It does not
-reinstall shared packages. The older installer remains available explicitly as
-`bash scripts/setup_epfl_environment.sh --private [scratch-directory]`; that creates
-`.<username>-private`, so it cannot accidentally reset `.santanto` permissions.
-It pins PyTorch 2.10.0/CUDA 12.6 for this server and uses uv without modifying
-system Anaconda. Large environments and caches remain on scratch. Codex account
-authentication/configuration remains in each person's home and is not shared.
-
-Codex itself is already installed at `~/.local/bin/codex`. On this Ubuntu 24.04
-host, its bundled bubblewrap helper fails to configure the sandbox network
-namespace while `kernel.apparmor_restrict_unprivileged_userns=1` is active.
-The supported administrator fix installs the distribution bubblewrap package
-and loads its specific AppArmor profile, following the
-[Codex sandbox setup guide](https://learn.chatgpt.com/docs/sandboxing#prerequisites):
-
-For a **user-level source build**, the reproducible installer resolves missing
-Meson/Ninja and C library development dependencies into private scratch paths:
-
-```bash
-bash scripts/build_bubblewrap_user.sh
-```
-
-It builds upstream bubblewrap 0.13.1 using Meson, with SELinux support enabled.
-Ubuntu's libcap, libselinux, libsepol and PCRE2 development/runtime packages are
-downloaded and extracted into a private sysroot; no system packages are installed.
-Optional manual-page and completion generation are disabled. The launcher at
-`~/.local/bin/bwrap` uses this build, preferring `/usr/bin/bwrap` if an
-administrator supplies the distribution package later.
-
-The source build passed 26 utility subtests; the five sandbox test groups were
-skipped because namespace setup is restricted on this host. Both direct bwrap
-and Codex sandbox smoke tests still fail with permission errors (uid mapping or
-network loopback setup). This establishes a host policy blocker after resolving
-the user-level build dependencies. The AppArmor profile requires an administrator.
-
-The administrator-only path is:
-
-```bash
-# Requires the server administrator's sudo privileges.
-sudo bash scripts/fix_codex_sandbox_ubuntu.sh
-```
-
-The script does not disable AppArmor, change the global namespace restriction,
-or turn off Codex sandboxing. Retest from the normal user account with
-`codex sandbox linux -- /bin/true`; a successful `codex doctor` report alone does
-not verify that sandboxed commands can run.
-
-After activating the project environment, `python scripts/verify_epfl_environment.py`
-checks installed versions, a tiny CUDA forward/backward calculation, and the
-hashes and readability of one delivered image/label/validity triple. It writes
-its report to the private scratch `setup/environment-verification.json`.
-
-The supplied dataset is at
-`/rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/`, also exposed by
-`ROOF_DATA_ROOT`. It has 20,000 **modern** RGB 768×768 crops (2021/2023/2024/2025),
-three-class PNG labels (background/contour/interior), separate validity masks,
-and fixed train/validation/test splits of 13,334/3,333/3,333. Respect those splits
-and supervise only valid pixels. The modular factory now imports these inputs
-directly. Its provided binary recipe merges contour/interior; retaining three
-classes requires a multiclass model/loss. Dependency installation does not alter
-the dataset or start training.
+The `swissimage_20000` dataset contains 20,000 **modern** RGB 768×768 crops (2021–2025, `0.1 m/px`),
+three-class PNG labels (`0=background`, `1=contour`, `2=interior`), and fixed train/validation/test
+splits of 13,334 / 3,333 / 3,333 in `manifest.jsonl`. The modular dataset factory imports these
+inputs directly via `configs/datasets/provided_roofs.json`.
 
 ### Meaning of the supplied validity masks
 
@@ -565,7 +647,7 @@ python colorize.py --checkpoint runs/color-resnet34-1946/best.pt \
 # Quantitatively fit 2026 -> 1946 film degradation (spectral RGB weights, PSF blur,
 # tone curve, noise) on aligned train-split pairs and export a DatasetConfig recipe:
 python calibrate_1946_recipe.py \
-  --catalog /rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl \
+  --catalog data/swissimage_20000/manifest.jsonl \
   --samples 60 --compare-recipe configs/datasets/colorization_1946_custom.json \
   --output-recipe configs/datasets/colorization_1946_calibrated.json \
   --report-dir runs/calibration_1946
@@ -585,26 +667,17 @@ installed. They do not require the real dataset.
 
 ## Browser dataset inspector
 
-Start the viewer from this repository using the existing Python environment (no
-additional dependencies or environment are needed):
+Start the viewer from this repository using the existing Python environment:
 
 ```bash
 python view_dataset.py --port 8765 \
-  --catalog /rcp-scratch/students/giovanni_matteo_emma/swissimage_20000/manifest.jsonl
+  --catalog data/swissimage_20000/manifest.jsonl
 ```
 
-For EPFL, run that command on the server after loading your environment:
+When running on a remote machine, keep the viewer running and open an SSH tunnel from your local terminal:
 
 ```bash
-source ~/.config/roof-segmentation/env.sh
-source "$ROOF_VENV/bin/activate"
-# cd to your repository, then run the viewer command above
-```
-
-Keep it running. In a terminal on your laptop, open the tunnel:
-
-```bash
-ssh -N -L 8765:127.0.0.1:8765 santanto@dhlabsrv1.epfl.ch
+ssh -N -L 8765:127.0.0.1:8765 <user>@<remote-host>
 ```
 
 Open the full URL printed by the server, including its `#token=...` fragment.
@@ -699,22 +772,18 @@ The existing server and SSH tunnel serve both windows; no second port is needed.
   image. Export the training recipe or combined catalog after saving. The catalog
   uses absolute server paths; copying its JSON does not copy the underlying data.
 
-Manual artifacts are isolated from the delivered dataset. The default directory
-is `$ROOF_TOOL_ROOT/manual_annotations` when the shared EPFL environment is loaded,
-otherwise `data/manual_annotations` in the repository. Override it explicitly:
+Manual artifacts are isolated from the delivered dataset and default to
+`data/manual_annotations` in the repository. Override paths explicitly:
 
 ```bash
 python view_dataset.py --port 0 \
-  --annotation-dir /rcp-scratch/students/giovanni_matteo_emma/.santanto/manual_annotations \
-  --sam-checkpoint /rcp-scratch/students/giovanni_matteo_emma/.santanto/models/sam_vit_b_01ec64.pth
+  --annotation-dir data/manual_annotations \
+  --sam-checkpoint checkpoints/sam_vit_b_01ec64.pth
 ```
 
-The EPFL scratch environment has the labeling dependencies and SAM checkpoint
-installed. On another machine, install `requirements-labeling.txt` into an
-existing environment and choose a TorchVision build matching its PyTorch version.
-Get the ViT-B checkpoint from the [official SAM repository](https://github.com/facebookresearch/segment-anything#model-checkpoints)
-and store it outside a space-limited home. The app never downloads model weights
-at runtime. Without SAM, GrabCut remains available if OpenCV is installed; manual
+To enable SAM-assisted manual labeling, install `requirements-labeling.txt` into your
+environment and download the ViT-B checkpoint from the [official SAM repository](https://github.com/facebookresearch/segment-anything#model-checkpoints).
+The app never downloads model weights at runtime. Without SAM, GrabCut remains available if OpenCV is installed; manual
 polygon drawing and saving require only the project's core dependencies.
 
 Each save creates immutable raster revisions and atomically publishes
