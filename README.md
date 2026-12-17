@@ -49,14 +49,14 @@ pip install -r requirements-dev.txt
 
 Verify the installation by running the unit tests (does not require external data or GPUs):
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
 ---
 
 ## Data & pre-trained checkpoints
 
-- **Modern dataset (`swissimage_20000`, >100 MB GitHub limit):** 20,000 RGB tiles (`768×768`, `0.1 m/px`, SWISSIMAGE 2021–2025) with automatic 3-class roof masks (`supervision_v3_edges`: 0=background, 1=contour, 2=interior) and fixed `13,334 / 3,333 / 3,333` train/val/test split in `manifest.jsonl`. Place the dataset under `data/swissimage_20000/` (matching the default paths in `configs/datasets/`), or pass `--manifest` / update the `"catalog"` field in your JSON recipe.
+- **Modern dataset (`swissimage_20000`, >100 MB GitHub limit):** Provided by the hosting lab (**EPFL DHLAB / Time Machine Unit**) and derived from public swisstopo SWISSIMAGE (2021–2025) orthophotos and Sonnendach-based weak roof masks: 20,000 RGB tiles (`768×768`, `0.1 m/px`) with 3-class PNG labels (`supervision_v3_edges`: 0=background, 1=contour, 2=interior) and a fixed `13,334 / 3,333 / 3,333` train/val/test split in `manifest.jsonl`. Because it is several gigabytes and lab-curated, it is not redistributed in this repository and is available from EPFL DHLAB upon request. Place the dataset under `data/swissimage_20000/` (matching the default paths in `configs/datasets/`), or pass `--manifest` / update the `"catalog"` field in your JSON recipe.
 - **Real 1946 aerial imagery & LiDAR (downloaded automatically):** Fetched directly from public Federal Office of Topography **swisstopo** open services (`ch.swisstopo.swissimage-product_1946`, `ch.swisstopo.swisssurface3d-raster`, `ch.swisstopo.swissalti3d`):
   - `calibrate_1946_recipe.py` automatically downloads and caches the 60 aligned 1946 footprints.
   - `download_tiles.py` downloads unlabeled real 1946 tiles (e.g., Bern/Morges for Run 5 adaptation; Lausanne/Ecublens for unseen visual testing).
@@ -67,6 +67,30 @@ pytest -q
     - `m2f_run3_best.pt` — final 512×512 multi-scale Mask2Former + perimeter head (Run 3)
     - `model_A_m2f_clean/` and `model_B_m2f_1946rand/` — Models A & B (`Mask2Former` instance segmentation)
   - **SAM ViT-B checkpoint (for label cleaning only):** download `sam_vit_b_01ec64.pth` from the [official Meta Segment Anything repository](https://github.com/facebookresearch/segment-anything#model-checkpoints).
+
+---
+
+## Quick demo (no `swissimage_20000` required)
+
+External users without local access to `swissimage_20000` can verify the entire codebase and run real 1946 inference in ~2 minutes:
+
+```bash
+# 1. Run the automated unit test suite (195 tests on synthetic data; no GPU or dataset needed)
+python -m pytest -q
+
+# 2. Download 5 real 1946 Lausanne aerial tiles directly from public swisstopo WMTS
+python download_tiles.py --bbox 2537500 1152000 2538800 1153000 \
+  --output data/lausanne_1946_sample --max-tiles 5
+
+# 3. Colorize those real 1946 tiles using colorizer_run5_last.pt from SWITCHdrive
+python colorize.py \
+  --checkpoint checkpoints/colorizer_run5_last.pt \
+  --input data/lausanne_1946_sample/tiles --recursive \
+  --input-scale 3.333 --tile-size 256 --overlap 64 \
+  --output runs/demo_colorized --save-comparison
+```
+
+You can also inspect live aligned 1946/2026 swisstopo maps interactively without any local dataset via `python view_dataset.py --port 8765`.
 
 ---
 
