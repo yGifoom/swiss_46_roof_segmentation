@@ -11,7 +11,7 @@ from roof_segmentation.data import make_loader, read_manifest
 torch.set_num_threads(1)
 
 
-@pytest.mark.parametrize("name", ["tiny_fcn", "unet"])
+@pytest.mark.parametrize("name", ["tiny_fcn", "unet", "unet_bn"])
 @pytest.mark.parametrize("channels", [1, 3])
 def test_models_preserve_resolution_and_backpropagate(name, channels):
     model = build_model(name, in_channels=channels, width=4)

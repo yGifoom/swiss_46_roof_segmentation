@@ -1,8 +1,8 @@
 torch>=2.0
 torchvision>=0.15
-numpy>=1.24,<2
+numpy>=1.24
 scipy>=1.11
-opencv-python-headless>=4.8,<4.12
+opencv-python-headless>=4.8
 transformers>=4.40
 rasterio>=1.3
 pyshp>=2.3

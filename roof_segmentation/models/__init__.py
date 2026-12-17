@@ -1,7 +1,7 @@
 from .base import SegmentationModel
-from .baselines import TinyFCN, UNet
+from .baselines import TinyFCN, UNet, UNetBN
 
-MODELS = {"tiny_fcn": TinyFCN, "unet": UNet}
+MODELS = {"tiny_fcn": TinyFCN, "unet": UNet, "unet_bn": UNetBN}
 
 
 def build_model(name: str, **kwargs) -> SegmentationModel:

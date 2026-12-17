@@ -131,8 +131,8 @@ def main():
     train_data = build_dataset(spec, "train")
     val_data = build_dataset(spec, "val")
     train_loader = make_loader(train_data, args.batch_size, args.workers, shuffle=True,
-                               seed=args.seed, pin_memory=True)
-    val_loader = make_loader(val_data, args.batch_size, args.workers, seed=args.seed, pin_memory=True)
+                               seed=args.seed, pin_memory=device.type == "cuda")
+    val_loader = make_loader(val_data, args.batch_size, args.workers, seed=args.seed, pin_memory=device.type == "cuda")
     print(f"train {len(train_data)} samples, val {len(val_data)} samples, degrade={args.degrade}", flush=True)
 
     model = Mask2FormerForUniversalSegmentation.from_pretrained(

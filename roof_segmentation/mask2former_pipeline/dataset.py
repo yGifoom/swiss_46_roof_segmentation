@@ -284,6 +284,7 @@ class MultiScaleRoof1946Dataset(Dataset):
         self.noise_robust = bool(noise_robust) and (split == "train")
         self.label_dir_override = Path(label_dir_override) if (label_dir_override and split == "train") else None
         self.seed = int(seed)
+        self.epoch = 0
 
         records = []
         with open(self.manifest_path) as f:
@@ -296,6 +297,9 @@ class MultiScaleRoof1946Dataset(Dataset):
             idx = rng.choice(len(records), size=max_samples, replace=False)
             records = [records[i] for i in sorted(idx)]
         self.records = records
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
 
     def __len__(self) -> int:
         return len(self.records)
@@ -353,7 +357,7 @@ class MultiScaleRoof1946Dataset(Dataset):
     def __getitem__(self, idx: int) -> dict:
         rec = self.records[idx]
         if self.split == "train":
-            rng = np.random.default_rng()
+            rng = np.random.default_rng((self.seed * 1000003 + self.epoch * 10007 + idx) & 0xFFFFFFFFFFFFFFFF)
         else:
             rng = np.random.default_rng(self.seed * 100003 + idx)
 

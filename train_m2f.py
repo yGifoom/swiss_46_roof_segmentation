@@ -80,7 +80,7 @@ def evaluate_dataset(
         batch_size=batch_size,
         shuffle=False,
         num_workers=workers,
-        pin_memory=True,
+        pin_memory=device.type == "cuda",
         collate_fn=collate_m2f,
     )
     acc = RoofMetricsAccumulator(min_inst_area=max(16, int((dataset.img_size / 256) ** 2 * 16)))
@@ -273,10 +273,10 @@ def main():
         shuffle=(train_sampler is None),
         sampler=train_sampler,
         num_workers=args.workers,
-        pin_memory=True,
+        pin_memory=device.type == "cuda",
         drop_last=not args.smoke,
         collate_fn=collate_m2f,
-        persistent_workers=args.workers > 0,
+        persistent_workers=False,
     )
 
     base_model = Mask2FormerRoofModel(pretrained_name=args.pretrained).to(device)
@@ -328,6 +328,7 @@ def main():
 
     try:
         for epoch in range(start_epoch, epochs + 1):
+            train_ds.set_epoch(epoch)
             if train_sampler is not None:
                 train_sampler.set_epoch(epoch)
             model.train()

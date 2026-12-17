@@ -98,7 +98,9 @@ def main():
     }
     print(json.dumps(res, indent=2), flush=True)
     if args.output_json:
-        Path(args.output_json).write_text(json.dumps(res, indent=2))
+        out_path = Path(args.output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(res, indent=2))
 
 
 if __name__ == "__main__":

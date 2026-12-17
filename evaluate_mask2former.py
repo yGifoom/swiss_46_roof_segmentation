@@ -76,7 +76,7 @@ def main():
             {"name": "gaussian_noise", "std": 0.03},
         ]
     data = build_dataset(spec, args.split)
-    loader = make_loader(data, args.batch_size, args.workers, seed=42, pin_memory=True)
+    loader = make_loader(data, args.batch_size, args.workers, seed=42, pin_memory=device.type == "cuda")
     model = Mask2FormerForUniversalSegmentation.from_pretrained(args.model_dir).to(device).eval()
     print(f"{args.split}: {len(data)} images, model {args.model_dir}", flush=True)
 

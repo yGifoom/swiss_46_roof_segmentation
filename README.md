@@ -78,7 +78,7 @@ This repository implements an end-to-end pipeline to detect individual building 
 
 ## Installation & environment
 
-Tested with **Python 3.12** and PyTorch 2.x (CUDA 12.6 on Linux; also runs on CPU for inference and tests). From the repository root:
+Tested with **Python 3.12** and PyTorch 2.x (CUDA 12.6 on Linux; inference and tests also run on CPU; `download_tiles.py` and the manual labeling workbench use POSIX `fcntl` file locking on Linux/macOS). From the repository root:
 
 ```bash
 python -m venv .venv
@@ -139,7 +139,7 @@ python scripts/compute_1946_2026_change.py \
   --output-dir runs/demo_change_analysis
 ```
 
-You can also inspect live aligned 1946/2026 swisstopo maps interactively without any local dataset via `python view_dataset.py --port 8765`, or run `predict_1946.py --model-dir checkpoints/model_B_m2f_1946rand --output runs/pred_1946.png`.
+You can also inspect live aligned 1946/2026 swisstopo maps interactively without any local dataset via `python view_dataset.py --port 8765`, or run `python predict_1946.py --model-dir checkpoints/model_B_m2f_1946rand --output runs/pred_1946.png`.
 
 ---
 
@@ -166,9 +166,11 @@ python train_colorization.py \
   --dataset-config configs/datasets/colorization_1946_calibrated.json \
   --output runs/color_run4_calibrated
 
-# Download unlabeled real 1946 tiles (Bern/Morges for training adaptation; Lausanne for unseen visual testing)
+# Download unlabeled real 1946 tiles (Bern & Morges for training adaptation; Lausanne for unseen visual testing)
 python download_tiles.py --bbox 2598125 1197000 2602500 1200000 \
-  --output data/train_1946_unlabeled --max-tiles 200
+  --output data/train_1946_unlabeled/bern --max-tiles 100
+python download_tiles.py --bbox 2526500 1150500 2529500 1152500 \
+  --output data/train_1946_unlabeled/morges --max-tiles 100
 python download_tiles.py --bbox 2537500 1152000 2538800 1153000 \
   --output data/lausanne_1946_sample --max-tiles 10
 
@@ -176,7 +178,7 @@ python download_tiles.py --bbox 2537500 1152000 2538800 1153000 \
 python train_colorization.py \
   --config configs/colorization_resnet34_real1946_adapt.json \
   --init-generator runs/color_run4_calibrated/best.pt \
-  --real-1946-dir data/train_1946_unlabeled/tiles \
+  --real-1946-dir data/train_1946_unlabeled \
   --epochs 25 \
   --output runs/color_run5_adapt
 

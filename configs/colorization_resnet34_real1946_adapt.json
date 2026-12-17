@@ -50,7 +50,7 @@
     }
   },
   "real_1946": {
-    "dir": "data/train_1946_unlabeled/tiles",
+    "dir": "data/train_1946_unlabeled",
     "input_scale": 3.333,
     "crops_per_tile": 8,
     "start_epoch": 2,
